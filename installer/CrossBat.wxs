@@ -1,0 +1,24 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="CrossBat" Manufacturer="Tomoya Ogawa" Version="$(Version)"
+           UpgradeCode="CA7C8D11-EC89-4124-A0A6-44D1A70BCA63" Scope="perUser" InstallerVersion="500">
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of CrossBat is already installed."/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium"/>
+    <Icon Id="CrossBat.ico" SourceFile="windows\Assets\CrossBat.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="CrossBat.ico"/>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="CrossBat"/>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartShortcut" Guid="60C49381-3B27-499D-92BD-C93262C12664">
+        <Shortcut Id="StartCrossBat" Name="CrossBat" Target="[INSTALLFOLDER]CrossBat.exe" WorkingDirectory="INSTALLFOLDER" Icon="CrossBat.ico"/>
+        <RegistryValue Root="HKCU" Key="Software\OgaTomo\CrossBat" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Main" Title="CrossBat" Level="1">
+      <ComponentRef Id="StartShortcut"/>
+      <ComponentGroupRef Id="Payload"/>
+    </Feature>
+  </Package>
+</Wix>

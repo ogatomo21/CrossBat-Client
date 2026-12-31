@@ -1,0 +1,55 @@
+name: Build Windows client
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Validated release version (MAJOR.MINOR.PATCH)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name }}
+          persist-credentials: false
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Validate release version
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_VERSION -notmatch '^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$') { throw 'Invalid release version' }
+          $v = [version]$env:RELEASE_VERSION
+          if ($v.Major -gt 255 -or $v.Minor -gt 255 -or $v.Build -gt 65535) { throw 'Version outside MSI limits' }
+
+      - name: Test Windows client
+        shell: pwsh
+        run: dotnet run --project test/windows/QueueTest.csproj -c Release
+
+      - name: Build unsigned Windows MSI and portable ZIP
+        shell: pwsh
+        run: ./installer/Build-Release.ps1 -Version $env:RELEASE_VERSION
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: crossbat-windows-x64
+          path: |
+            dist/release-windows/CrossBat-Windows-x64.msi
+            dist/release-windows/CrossBat-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 7

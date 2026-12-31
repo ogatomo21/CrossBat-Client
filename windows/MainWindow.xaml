@@ -1,0 +1,36 @@
+<Window x:Class="CrossBat.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="CrossBat">
+<ScrollViewer><StackPanel Padding="24" Spacing="14">
+<Grid><TextBlock Text="CrossBat" FontFamily="{StaticResource PlexStrong}" Style="{ThemeResource TitleTextBlockStyle}"/><Button HorizontalAlignment="Right" Content="終了" Click="Quit"/></Grid>
+<TextBlock x:Name="Message" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+<StackPanel x:Name="LoginPanel" Spacing="12">
+<Button Style="{StaticResource AccentButtonStyle}" Content="Googleでログイン" Click="Login"/>
+</StackPanel>
+<StackPanel x:Name="Dashboard" Visibility="Collapsed" Spacing="12">
+<TextBlock x:Name="Email"/>
+<StackPanel Orientation="Horizontal" Spacing="8">
+<Button Content="今すぐ更新" Click="Refresh" Style="{StaticResource AccentButtonStyle}"/>
+<Button Content="Webで開く" Click="OpenWeb"/><Button Content="ログアウト" Click="Logout"/>
+</StackPanel>
+<StackPanel x:Name="Register" Spacing="8">
+<TextBox x:Name="DeviceName" Header="このPCの名前" MaxLength="64"/>
+<TextBlock Text="送信する項目を1つ以上選択"/>
+<StackPanel x:Name="Options">
+<CheckBox Tag="level" Content="バッテリー残量"/>
+<CheckBox Tag="status" Content="充電状態"/>
+<CheckBox Tag="plugged" Content="外部電源"/>
+<CheckBox Tag="wifi" Content="Wi-Fiの電波強度"/>
+<CheckBox Tag="cell" Content="モバイル通信の電波強度"/>
+</StackPanel>
+<Button Content="このPCを登録して同期" Click="Enroll"/>
+</StackPanel>
+<ToggleSwitch x:Name="Sync" Header="このPCのデータを送信" Toggled="SyncChanged"/>
+<TextBlock Text="端末一覧" FontFamily="{StaticResource PlexStrong}" Style="{ThemeResource SubtitleTextBlockStyle}"/>
+<StackPanel x:Name="Cards" Spacing="10"/>
+</StackPanel>
+<Button x:Name="Startup" Content="ログイン時の自動起動を切り替え" Click="StartupClick"/>
+<StackPanel x:Name="UpdatePanel" Visibility="Collapsed" Spacing="6">
+<Button x:Name="UpdateButton" Click="UpdateClick" Content="アプリの更新を確認"/>
+<TextBlock x:Name="UpdateStatus" TextWrapping="Wrap" Opacity=".8"/>
+</StackPanel>
+<TextBlock Text="閉じるとタスクトレイに移動します。同期を終了するには「終了」を選んでください。" TextWrapping="Wrap" Opacity=".72"/>
+</StackPanel></ScrollViewer></Window>

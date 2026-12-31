@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap rescap desktop">
+<Identity Name="OgaTomo.CrossBat" Publisher="CN=Tomoya Ogawa" Version="0.1.2.0"/>
+<Properties><DisplayName>CrossBat</DisplayName><PublisherDisplayName>Tomoya Ogawa</PublisherDisplayName><Logo>Assets\Store.png</Logo></Properties>
+<Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
+<Resources><Resource Language="ja-JP"/></Resources>
+<Applications><Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="$targetentrypoint$">
+<uap:VisualElements DisplayName="CrossBat" Description="端末のバッテリー残量を確認" BackgroundColor="transparent" Square150x150Logo="Assets\Tile.png" Square44x44Logo="Assets\Small.png"/>
+<Extensions><desktop:Extension Category="windows.startupTask" Executable="CrossBat.exe" EntryPoint="Windows.FullTrustApplication"><desktop:StartupTask TaskId="CrossBatStartup" Enabled="false" DisplayName="CrossBat"/></desktop:Extension></Extensions>
+</Application></Applications>
+<Capabilities><rescap:Capability Name="runFullTrust"/><Capability Name="internetClient"/><Capability Name="privateNetworkClientServer"/></Capabilities>
+</Package>

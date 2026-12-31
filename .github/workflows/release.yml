@@ -1,0 +1,177 @@
+name: Release builds
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    if: ${{ github.event.release.prerelease == false }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.normalize.outputs.version }}
+      android_code: ${{ steps.normalize.outputs.android_code }}
+    steps:
+      - id: normalize
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "タグには v1.2.3 または 1.2.3 形式を使用してください。" >&2
+            exit 1
+          fi
+          major=${BASH_REMATCH[1]}
+          minor=${BASH_REMATCH[2]}
+          patch=${BASH_REMATCH[3]}
+          if (( ${#major} > 3 || ${#minor} > 3 || ${#patch} > 3 )); then
+            exit 1
+          fi
+          if (( major > 255 || minor > 255 || patch > 999 )); then
+            exit 1
+          fi
+          code=$((major * 1000000 + minor * 1000 + patch))
+          if (( code < 1 )); then exit 1; fi
+          echo "version=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+          echo "android_code=$code" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '23'
+          cache: gradle
+          cache-dependency-path: android/**/*.gradle*
+      - name: Install Android SDK
+        shell: bash
+        run: sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
+      - name: Build and test
+        working-directory: android
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          VERSION_CODE: ${{ needs.version.outputs.android_code }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:lintRelease :app:assembleRelease "-Pcrossbat.releaseVersion=$RELEASE_VERSION" "-Pcrossbat.releaseVersionCode=$VERSION_CODE"
+      # KaraPlay と同じ Secrets 名を利用し、CrossBat の既存署名だけを受け付けます。
+      - name: Sign and verify release APK
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          VERSION_CODE: ${{ needs.version.outputs.android_code }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_SIGNER: '1E5352C1310FC30E4C699EE279BDAB3DDCBA765E20CE14B0FE76B663C3AA37E7'
+        run: |
+          set -euo pipefail
+          for key in KEYSTORE_BASE64 KEY_ALIAS KEYSTORE_PASSWORD KEY_PASSWORD; do
+            if [[ -z "${!key}" ]]; then
+              echo "署名用Secretが未設定です: $key" >&2
+              exit 1
+            fi
+          done
+          umask 077
+          store=$(mktemp)
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$store"
+          unset KEYSTORE_BASE64
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          input="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          mkdir -p dist/release-android
+          "$tools/zipalign" -P 16 -f -v 4 "$input" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$store" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out dist/release-android/CrossBat-Android.apk "$RUNNER_TEMP/aligned.apk"
+          apk=dist/release-android/CrossBat-Android.apk
+          "$tools/zipalign" -c -P 16 -v 4 "$apk"
+          verification=$("$tools/apksigner" verify --verbose --print-certs "$apk")
+          actual=$(printf '%s\n' "$verification" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          count=$(printf '%s\n' "$verification" | grep -c '^Signer #[0-9]* certificate SHA-256 digest:')
+          [[ "$count" == 1 && "$actual" == "$EXPECTED_SIGNER" ]] || { echo "既存の署名証明書と一致しません" >&2; exit 1; }
+          badging=$("$tools/aapt" dump badging "$apk")
+          printf '%s\n' "$badging" | grep -F "package: name='net.ogatomo.crossbat' versionCode='$VERSION_CODE' versionName='$RELEASE_VERSION'"
+          rm -f "$apk.idsig" "$RUNNER_TEMP/aligned.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crossbat-android
+          path: dist/release-android/CrossBat-Android.apk
+          if-no-files-found: error
+          retention-days: 10
+
+  windows:
+    needs: version
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  publish:
+    needs: [version, android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: crossbat-android
+          path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: crossbat-windows-x64
+          path: assets
+      - name: Validate assets and generate checksums
+        shell: bash
+        working-directory: assets
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          names = {"CrossBat-Android.apk", "CrossBat-Windows-x64.msi", "CrossBat-Windows-x64.zip"}
+          files = {p.name for p in Path(".").iterdir() if p.is_file()}
+          assert files == names and all(p.is_file() for p in Path(".").iterdir()), files
+          assert all(Path(n).stat().st_size > 0 for n in names)
+          with ZipFile("CrossBat-Android.apk") as z:
+              assert {"AndroidManifest.xml", "classes.dex"} <= set(z.namelist())
+              assert z.testzip() is None
+          with ZipFile("CrossBat-Windows-x64.zip") as z:
+              assert any(Path(n).name == "CrossBat.exe" for n in z.namelist())
+              assert z.testzip() is None
+          with open("CrossBat-Windows-x64.msi", "rb") as f:
+              assert f.read(8) == bytes.fromhex("D0CF11E0A1B11AE1")
+          PY
+          sha256sum CrossBat-Android.apk CrossBat-Windows-x64.msi CrossBat-Windows-x64.zip > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Attach verified assets to the existing release
+        shell: bash
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+          for asset in CrossBat-Android.apk CrossBat-Windows-x64.msi CrossBat-Windows-x64.zip SHA256SUMS; do
+            if grep -Fxq "$asset" <<< "$existing"; then
+              echo "既存アセットは上書きしません: $asset" >&2
+              exit 1
+            fi
+          done
+          gh release upload "$RELEASE_TAG" CrossBat-Android.apk CrossBat-Windows-x64.msi CrossBat-Windows-x64.zip
+          gh release upload "$RELEASE_TAG" SHA256SUMS
+

@@ -1,0 +1,44 @@
+# Android
+.gradle/
+.kotlin/
+**/build/
+local.properties
+.idea/
+*.iml
+*.jks
+*.keystore
+*.apk
+*.aab
+signing.properties
+keystore.properties
+
+# Windows
+**/bin/
+**/obj/
+**/AppPackages/
+dist/
+.wrangler/
+.vs/
+*.user
+*.suo
+*.pdb
+*.msi
+*.msix
+*.msixbundle
+*.appx
+*.appxbundle
+*.exe
+*.dll
+*.zip
+CrossBat.update
+.crossbat.*
+
+# Secrets
+.env
+.env.*
+*.pfx
+*.p12
+*.snk
+*.pem
+*.key
+*.log
