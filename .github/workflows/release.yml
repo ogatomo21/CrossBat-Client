@@ -44,7 +44,7 @@ jobs:
 
   android:
     needs: version
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
@@ -58,7 +58,35 @@ jobs:
           cache-dependency-path: android/**/*.gradle*
       - name: Install Android SDK
         shell: bash
-        run: sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ready() {
+            [[ -f "$sdk/platforms/android-37.1/android.jar" &&
+               -x "$sdk/build-tools/36.0.0/aapt" &&
+               -x "$sdk/build-tools/36.0.0/apksigner" &&
+               -x "$sdk/build-tools/36.0.0/zipalign" ]]
+          }
+          if ! ready; then
+            manager=""
+            shopt -s nullglob
+            for candidate in "$sdk/cmdline-tools/latest/bin/sdkmanager" "$sdk"/cmdline-tools/*/bin/sdkmanager; do
+              if [[ -x "$candidate" ]]; then
+                manager="$candidate"
+                break
+              fi
+            done
+            if [[ -z "$manager" ]]; then
+              manager="$(command -v sdkmanager || true)"
+            fi
+            if [[ -z "$manager" ]]; then
+              echo "Android SDK の必須パッケージおよび sdkmanager がありません。" >&2
+              exit 1
+            fi
+            "$manager" --sdk_root="$sdk" "platforms;android-37.1" "build-tools;36.0.0"
+          fi
+          ready || { echo "Android SDK の確認に失敗しました。" >&2; exit 1; }
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
       - name: Build and test
         working-directory: android
         env:

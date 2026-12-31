@@ -25,7 +25,7 @@ Secret 名と Base64 化したキーストアの利用方法は [KaraPlay の Re
 
 署名処理後に `apksigner verify` でこの証明書との一致を必須とします。未設定、署名不一致、署名検証失敗の場合はビルド済み APK の公開を止めます。署名鍵とパスワードは GitHub Secrets のみに登録し、リポジトリ、README、コミット、Actions のログへ書き込まないでください。公開証明書の指紋は秘密情報ではありません。
 
-KaraPlay は Gradle の署名設定で APK を生成しますが、CrossBat は秘密情報を一時ファイルにだけ展開し、ビルド後に apksigner で署名・検証します。JDK は CrossBat のビルド確認済みの 23 を使用します。ABI 分割 APK ではなく、単一の APK を配布します。
+KaraPlay は Gradle の署名設定で APK を生成しますが、CrossBat は秘密情報を一時ファイルにだけ展開し、ビルド後に apksigner で署名・検証します。JDK は CrossBat のビルド確認済みの 23 を使用します。Android ジョブは、必要な SDK platform 37.1 と Build-tools 36.0.0 を搭載する GitHub ホストの Ubuntu 24.04 に固定します。SDK ファイルを事前検査し、不足時のみランナーの sdkmanager から取得します。ABI 分割 APK ではなく、単一の APK を配布します。
 
 Windows の MSI / ZIP は Authenticode 署名を行っていません。ソースに含まれる公開更新検証鍵 `installer/update.pub` は Authenticode 証明書とは別です。更新マニフェスト生成・署名はこのワークフローの対象外です。
 
