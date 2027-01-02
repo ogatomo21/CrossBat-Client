@@ -47,9 +47,7 @@ jobs:
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
           [[ "$commit" == "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" ]]
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
-            gh release view "$RELEASE_TAG" --json tagName,isDraft,isPrerelease | python3 -c 'import json,sys,os; r=json.load(sys.stdin); assert r["tagName"]==os.environ["RELEASE_TAG"] and r["isDraft"] and not r["isPrerelease"], "expected existing stable draft"'
-          fi
+          python3 scripts/native_release_preflight.py "$RELEASE_TAG" "$EVENT_NAME"
 
   android:
     if: needs.version.outputs.android == 'true'

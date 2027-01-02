@@ -38,6 +38,22 @@ class ReleaseUpdatePolicyTest {
         assertEquals(ReleaseUpdatePolicy.asset("v0.1.2a",apk),selected?.apk)
         assertNull(ReleaseUpdatePolicy.select(releases,1002))
     }
+    @Suppress("DEPRECATION")
+    @Test fun legacyAndroidArchiveCollectsSigningInfoWithBothFlags(){
+        val modern=android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        val legacy=android.content.pm.PackageManager.GET_SIGNATURES
+        for(api in 28..30) assertEquals(modern or legacy,ReleaseUpdatePolicy.archiveSignatureFlags(api))
+        for(api in listOf(31,32,33,37)) assertEquals(modern,ReleaseUpdatePolicy.archiveSignatureFlags(api))
+    }
+    @Test fun archiveSignerMustExactlyMatchAndCannotBeMissingMultipleOrRotated(){
+        val expected="a".repeat(64); val other="b".repeat(64)
+        assertTrue(ReleaseUpdatePolicy.matchesExpectedSigner(listOf(expected),false,false,expected))
+        for(bad in listOf(null, emptyList(), listOf(other),listOf(expected,other),listOf(expected,expected))){
+            assertFalse(ReleaseUpdatePolicy.matchesExpectedSigner(bad,false,false,expected))
+        }
+        assertFalse(ReleaseUpdatePolicy.matchesExpectedSigner(listOf(expected),true,false,expected))
+        assertFalse(ReleaseUpdatePolicy.matchesExpectedSigner(listOf(expected),false,true,expected))
+    }
     @Test fun exactChecksumOnly(){
         val hash="a".repeat(64)
         assertEquals(hash,ReleaseUpdatePolicy.expectedHash("$hash  CrossBat-Android.apk\n"))
@@ -52,5 +68,41 @@ class ReleaseUpdatePolicyTest {
         listOf("http://release-assets.githubusercontent.com/blob","https://release-assets.githubusercontent.com.evil.example/blob","https://user@release-assets.githubusercontent.com/blob","https://release-assets.githubusercontent.com:444/blob","https://github.com/blob").forEach{
             assertFalse(it,ReleaseUpdatePolicy.validRedirect(it))
         }
+    }
+    @Test fun metadataValidatedAgainBeforeDownload() {
+        val tag="v0.1.2a"
+        val release=ReleaseUpdatePolicy.Release("0.1.2",1002,ReleaseUpdatePolicy.asset(tag,ReleaseUpdatePolicy.APK),32,ReleaseUpdatePolicy.asset(tag,ReleaseUpdatePolicy.SUMS),80)
+        assertTrue(ReleaseUpdatePolicy.validRelease(release,1001))
+        assertFalse(ReleaseUpdatePolicy.validRelease(release,1002))
+        for(invalid in listOf(release.copy(apk="https://example.com/a.apk"),release.copy(sums="https://example.com/sums"),
+            release.copy(version="0.1.3"),release.copy(code=1003),release.copy(size=0),release.copy(size=ReleaseUpdatePolicy.MAX_APK+1),
+            release.copy(sumSize=0),release.copy(sumSize=16385))){
+            assertFalse(ReleaseUpdatePolicy.validRelease(invalid,1001))
+        }
+    }
+    @Test fun savedFileDigestMustMatchEvenWhenSizeIsUnchanged() {
+        val file=java.io.File.createTempFile("crossbat-test-", ".apk")
+        try {
+            val first=byteArrayOf(1,2,3)
+            val digest=java.security.MessageDigest.getInstance("SHA-256").digest(first).joinToString(""){"%02x".format(it.toInt() and 255)}
+            file.writeBytes(first)
+            assertTrue(ReleaseUpdatePolicy.fileDigestMatches(file,3,digest))
+            file.writeBytes(byteArrayOf(1,2,4))
+            assertFalse(ReleaseUpdatePolicy.fileDigestMatches(file,3,digest))
+            assertFalse(ReleaseUpdatePolicy.fileDigestMatches(file,4,digest))
+            assertFalse(ReleaseUpdatePolicy.fileDigestMatches(file,0,digest))
+        } finally { file.delete() }
+    }
+    @Test fun installerMustBeUniqueEnabledExportedSystemActivity() {
+        val candidate=ReleaseUpdatePolicy.InstallerCandidate("oem.installer","Install",android.content.pm.ApplicationInfo.FLAG_SYSTEM,true)
+        val updated=candidate.copy(flags=android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)
+        val thirdParty=candidate.copy(packageName="third.party",flags=0)
+        assertEquals(candidate, ReleaseUpdatePolicy.uniqueSystemInstaller(listOf(candidate,thirdParty)))
+        assertEquals(updated, ReleaseUpdatePolicy.uniqueSystemInstaller(listOf(updated)))
+        assertEquals(candidate, ReleaseUpdatePolicy.uniqueSystemInstaller(listOf(candidate,candidate)))
+        assertNull(ReleaseUpdatePolicy.uniqueSystemInstaller(listOf(thirdParty)))
+        assertNull(ReleaseUpdatePolicy.uniqueSystemInstaller(listOf(candidate.copy(available=false))))
+        assertNull(ReleaseUpdatePolicy.uniqueSystemInstaller(listOf(candidate,candidate.copy(className="Other"))))
+        assertNull(ReleaseUpdatePolicy.uniqueSystemInstaller(emptyList()))
     }
 }

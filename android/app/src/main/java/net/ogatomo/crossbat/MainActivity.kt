@@ -268,7 +268,11 @@ class MainActivity:ComponentActivity(){
                             update=withContext(Dispatchers.IO){AppUpdates.check(manual)}
                             updateText=if(update==null&&manual)"最新版です" else ""
                         }catch(e:CancellationException){throw e}
-                        catch(_:Exception){if(manual)updateText="更新情報を確認できませんでした"}
+                        catch(e:Exception){
+                            val diag=UpdateDiagnostic.from(e,UpdatePhase.METADATA)
+                            android.util.Log.w("CrossBatUpdate",diag.log)
+                            if(manual)updateText=diag.message
+                        }
                         finally{updateBusy=false}
                     }
                 }
@@ -285,11 +289,15 @@ class MainActivity:ComponentActivity(){
                     updateBusy=true;updateText="更新をダウンロードしています…"
                     scope.launch{
                         try{
-                            val job=coroutineContext[Job]; val apk=withContext(Dispatchers.IO){AppUpdates.download(applicationContext,release){job?.ensureActive()}}
-                            startActivity(AppUpdates.installer(this@MainActivity,apk))
+                            val job=coroutineContext[Job]; val installer=withContext(Dispatchers.IO){AppUpdates.prepareInstaller(applicationContext,release){job?.ensureActive()}}
+                            startActivity(installer)
                             updateText="Androidの確認画面でインストールを進めてください"
                         }catch(e:CancellationException){throw e}
-                        catch(_:Exception){updateText="更新に失敗しました。通信状態と配布版の署名を確認してください"}
+                        catch(e:Exception){
+                            val diag=UpdateDiagnostic.from(e,UpdatePhase.INSTALLER)
+                            android.util.Log.w("CrossBatUpdate",diag.log)
+                            updateText=diag.message
+                        }
                         finally{updateBusy=false}
                     }
                 }

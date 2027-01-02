@@ -41,3 +41,32 @@ WorkManagerの同期周期は従来同様15分要求であり、Androidによる
 ## OS別タグ
 
 Androidは安定版一覧を最大150件調べ、Android用（a）または無接尾辞のタグから必要アセットの揃った最大の数値版を選択します。他OSタグは無視し、versionName・versionCodeの照合からは接尾辞を除きます。
+
+## Android 10端末での診断（2027-01-02、ローカル改善）
+
+KYF42（API 29）のv0.1.1で「更新に失敗しました」の報告がありました。実機から公開リリースのメタデータ・チェックサム取得・APKのHEAD通信ができ、空き容量と不明なアプリのインストール許可も確認できました。v0.1.1の実際の更新ポリシーを現行v0.1.2のリリース情報で再現し、パッケージ、バージョン、SHA-256とAPI 29での署名も確認済みです。APK起動用Intentは端末のPackageInstallerで解決しました。旧版は例外詳細を破棄するため、個別の失敗段階は不明です。
+
+改善版は、配布資産取得の接続タイムアウトを30秒、読み取り無通信タイムアウトを90秒としました。更新失敗時は、更新情報、チェックサム、転送、整合性、APK形式・署名、保存、インストール画面のどこで起きたか、およびHTTPステータス・DNS・TLS・タイムアウト等の分類を表示します。`CrossBatUpdate`のログには固定の段階・理由コードのみを記録し、URL、署名済みリダイレクトのクエリ、例外の生メッセージ、個人情報は出力しません。配布元・SHA-256・署名・バージョン検証は従来通り維持します。
+
+既存v0.1.2は変更せず、次回のリリース候補として保留しています。実機へのインストールは実施していません。
+
+## 追加調査で確定した原因：Android 9–11の署名取得API
+
+KYF42の実機上で、旧版のJava HTTP処理（15秒接続・30秒読み取り、HTTPSリダイレクト制約）を一時shellプロセスで再現しました。Wi-Fi経由の公開APK全35,958,634バイト転送、SHA-256一致、Android 10のPackageParserによるバージョンと証明書確認に成功しました。CrossBat UIDに通信制限、VPN、Doze制限はありませんでした。
+
+同じ実機の公開 `PackageManager.getPackageArchiveInfo` を旧新の実APKで比較しました。`GET_SIGNING_CERTIFICATES` 単独ではパッケージ・版情報は正しいのに `signingInfo` がnullでした。`GET_SIGNATURES` 併用時は旧版・v0.1.2とも現行署名1件を取得でき、固定証明書SHA-256と一致しました。これは [AOSP Issue 159537841](https://issuetracker.google.com/issues/159537841) のAndroid 9–11の既知不具合と一致します。
+
+旧版は `signingInfo` がnullの場合に署名チェックを失敗として扱うため、KYF42で更新できなかった理由はこの署名収集不具合です。次回版はAPI 28～30に限りアーカイブ解析に両フラグを指定します。チェック対象は従来のmodern SigningInfoのみで、legacy署名配列をフォールバック採用しません。署名なし・複数署名・署名ローテーションを拒否し、現在の単一固定証明書との完全一致、インストール済みアプリとの署名一致、パッケージ・版・配布APKのSHA-256検証を保持します。API 31以降は従来フラグを維持します。追加調査時点では旧版アプリは変更していません。
+
+
+追加調査後、利用者の指示によりKYF42を公式公開v0.1.2 APKで上書き更新しました。署名証明書・公開SHA-256とインストール後APKの一致、versionCode 1002、初回インストール日時の不変を確認しました。互換性修正は別の次回版候補として維持し、この際は導入していません。
+
+## CodeQL #4: APK 更新処理の境界監査（2027-01-02）
+
+公開 v0.1.2 の `AppUpdates.kt` に対する `java/android/arbitrary-apk-installation` はダウンロード元から FileProvider の URI を介した ACTION_VIEW へのデータフローを報告したものです。公開版は固定 GitHub リポジトリの HTTPS 配布先、限定リダイレクト、サイズ・SHA-256、パッケージ名・versionCode・versionName、インストール済みアプリと配布 APK の固定証明書を検証しています。MainActivity は起動用の MAIN/LAUNCHER のみを宣言し、外部 Intent のデータや extras を更新処理に渡しません。FileProvider は非公開、キャッシュ内 updates/ のみに限定され、読み取り URI 権限のみを付与します。このため、現時点で外部アプリや配布応答のみで任意の APK をインストールできる証拠はありません。ただし、任意 File を受理する内部 API、固定ファイル名再利用、暗黙 Intent は強化余地があります。
+
+修正では、署名検証と URI 権限付与準備を単一の prepareInstaller に統合し、メタデータを再検証します。途中ファイルは共有範囲外の内部キャッシュ、完成ファイルは読み取り専用・ランダム名として保存し、実ファイルの SHA-256 と固定署名・版情報を再検証してから URI を生成します。後続更新による上書きを防ぎ、OS が非同期にファイルを読む期間を確保するため、生成後24時間未満の候補を削除せず、最大4件を保持します。失敗した候補は削除します。PackageManager の MATCH_SYSTEM_ONLY と FLAG_SYSTEM / FLAG_UPDATED_SYSTEM_APP によって有効・公開のシステムインストーラが一意の場合だけ明示 Component を選び、読み取り権限のみを付与します。候補なし・複数の場合は失敗として扱い、第三者ハンドラーへ渡しません。従来どおりユーザー自身が Android の確認画面で更新を承認します。API 28–30 の署名取得修正も維持します。
+
+合成テストでは改ざんした配布メタデータ、同サイズのファイル差し替え、第三者・無効・複数インストーラ候補を拒否することを確認します。実端末への変更・公開・CodeQL アラートの dismiss は実施しません。新しいシステムインストーラ選択経路の OEM 実機互換性と CodeQL 再解析結果は未確認です。
+
+検証結果：FirebaseなしのOSS構成、公式FCM構成ともに単体テスト50件、Lint、Release APK生成に成功しました。`MATCH_SYSTEM_ONLY` はAPI 24で追加された公開APIであり、minSdk 28を満たします。Android 11以降のパッケージ可視性はAPK MIME型に限定したqueriesで対応します。参考：[PackageManager](https://developer.android.com/reference/android/content/pm/PackageManager#MATCH_SYSTEM_ONLY)、[パッケージ可視性のユースケース](https://developer.android.com/training/package-visibility/use-cases)、[Android 17 AOSP PackageInstaller manifest](https://android.googlesource.com/platform/frameworks/base/+/android17-release/packages/PackageInstaller/AndroidManifest.xml)。

@@ -1,7 +1,9 @@
 package net.ogatomo.crossbat
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
 import org.json.JSONObject
@@ -10,6 +12,11 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+import java.util.UUID
+import java.util.concurrent.CancellationException
 import java.security.MessageDigest
 import java.util.concurrent.locks.ReentrantLock
 
@@ -26,6 +33,42 @@ internal object ReleaseUpdatePolicy {
         return (a.toLong()*1000000+b.toLong()*1000+c.toLong()).takeIf{it>0}
     }
     fun asset(tag:String,name:String)=REPO+tag+"/"+name
+    @Suppress("DEPRECATION")
+    fun archiveSignatureFlags(api: Int): Int =
+        if(api in 28..30) PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        else PackageManager.GET_SIGNING_CERTIFICATES
+    fun matchesExpectedSigner(signers: List<String>?, multiple: Boolean, rotated: Boolean, expected: String): Boolean =
+        !multiple && !rotated && signers?.singleOrNull() == expected
+    fun validRelease(release: Release, current: Long): Boolean {
+        val tag = release.apk.removePrefix(REPO).removeSuffix("/$APK")
+        return code(tag) == release.code && release.code > current &&
+            release.version == tag.removePrefix("v").removeSuffix("a") &&
+            release.apk == asset(tag, APK) && release.sums == asset(tag, SUMS) &&
+            release.size in 1..MAX_APK && release.sumSize in 1..16384
+    }
+    fun fileDigestMatches(file: File, size: Long, expected: String): Boolean {
+        if (!file.isFile || file.length() != size || size !in 1..MAX_APK) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+        var count = 0L
+        file.inputStream().use { input ->
+            val buffer = ByteArray(32768)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                count += n
+                if (count > size) return false
+                digest.update(buffer, 0, n)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        return count == size && file.length() == size && actual == expected
+    }
+    data class InstallerCandidate(val packageName: String, val className: String, val flags: Int, val available: Boolean)
+    fun uniqueSystemInstaller(candidates: List<InstallerCandidate>): InstallerCandidate? =
+        candidates.filter {
+            it.available && it.packageName.isNotBlank() && it.className.isNotBlank() &&
+                it.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        }.distinctBy { it.packageName to it.className }.singleOrNull()
     fun expectedHash(text:String):String {
         val matches=text.lineSequence().map{it.trimEnd('\r')}.filter{it.endsWith(" "+APK)}.map{
             Regex("([0-9a-fA-F]{64})  "+Regex.escape(APK)).matchEntire(it.trimEnd('\r'))?.groupValues?.get(1)
@@ -69,6 +112,38 @@ internal object ReleaseUpdatePolicy {
     }
 }
 
+internal enum class UpdatePhase(val label: String) {
+    METADATA("更新情報の取得"), LOCK("更新処理の開始"), STORAGE("保存先の準備"),
+    CHECKSUM("チェックサムの取得"), TRANSFER("APKのダウンロード"),
+    INTEGRITY("APKのサイズ・ハッシュ確認"), ARCHIVE("APK形式の確認"),
+    IDENTITY("APKの署名・バージョン確認"), SAVE("APKの保存"), INSTALLER("インストール画面の起動")
+}
+internal class UpdateFailure(val phase: UpdatePhase, cause: Exception) : IOException(phase.name, cause)
+internal class UpdateHttpFailure(val status: Int) : IOException("HTTP error")
+
+// Never log exception messages, redirect URLs, or stack traces: signed asset URLs can contain credentials.
+internal data class UpdateDiagnostic(val phase: UpdatePhase, val reason: String) {
+    val log: String get() = "phase=${phase.name} reason=$reason"
+    val message: String get() = "更新に失敗しました（${phase.label}、$reason）"
+    companion object {
+        fun from(error: Exception, fallback: UpdatePhase): UpdateDiagnostic {
+            val phase = (error as? UpdateFailure)?.phase ?: fallback
+            val source = (error as? UpdateFailure)?.cause ?: error
+            val reason = when (source) {
+                is UpdateHttpFailure -> "HTTP_${source.status}"
+                is SocketTimeoutException -> "TIMEOUT"
+                is UnknownHostException -> "DNS"
+                is SSLException -> "TLS"
+                is SecurityException -> "PERMISSION"
+                is IOException -> "IO"
+                is IllegalArgumentException -> "ARGUMENT"
+                else -> "UNEXPECTED"
+            }
+            return UpdateDiagnostic(phase, reason)
+        }
+    }
+}
+
 internal object AppUpdates {
     private val downloadLock=ReentrantLock()
     private const val API="https://api.github.com/repos/ogatomo21/CrossBat-Client/releases?per_page=30&page="
@@ -80,8 +155,8 @@ internal object AppUpdates {
             val conn=URI(target).toURL().openConnection() as HttpURLConnection
             try{
                 conn.instanceFollowRedirects=false
-                conn.connectTimeout=15000
-                conn.readTimeout=30000
+                conn.connectTimeout=if(asset)30000 else 15000
+                conn.readTimeout=if(asset)90000 else 30000
                 conn.setRequestProperty("User-Agent","CrossBat-Android")
                 if(!asset)conn.setRequestProperty("Accept","application/vnd.github+json")
                 val status=conn.responseCode
@@ -90,7 +165,7 @@ internal object AppUpdates {
                     if(!ReleaseUpdatePolicy.validRedirect(next))throw IOException("更新先を確認できません")
                     target=next
                 }else{
-                    if(status!=200)throw IOException("更新サーバーに接続できません")
+                    if(status!=200)throw UpdateHttpFailure(status)
                     return conn.inputStream.use(read)
                 }
             }finally{conn.disconnect()}
@@ -128,30 +203,54 @@ internal object AppUpdates {
     private fun verifyApk(ctx:Context,file:File,release:ReleaseUpdatePolicy.Release){
         val pm=ctx.packageManager
         val installed=pm.getPackageInfo(ctx.packageName,PackageManager.GET_SIGNING_CERTIFICATES)
-        val next=pm.getPackageArchiveInfo(file.absolutePath,PackageManager.GET_SIGNING_CERTIFICATES)
-            ?:throw IOException("APKを検証できません")
-        fun certs(info:android.content.pm.PackageInfo)=info.signingInfo?.apkContentsSigners?.map{
-            hex(MessageDigest.getInstance("SHA-256").digest(it.toByteArray()))
-        }?.toSet()
+        // Android 9–11 (AOSP issue 159537841) may skip collecting archive certificates for
+        // GET_SIGNING_CERTIFICATES alone. GET_SIGNATURES triggers collection; still verify
+        // only modern SigningInfo, never the legacy array or an absent certificate.
+        val next=pm.getPackageArchiveInfo(file.absolutePath,ReleaseUpdatePolicy.archiveSignatureFlags(android.os.Build.VERSION.SDK_INT))
+            ?:throw UpdateFailure(UpdatePhase.ARCHIVE, IOException("APKを検証できません"))
+        fun trusted(info:android.content.pm.PackageInfo):Boolean {
+            val signing=info.signingInfo?:return false
+            val signers=signing.apkContentsSigners?.map { hex(MessageDigest.getInstance("SHA-256").digest(it.toByteArray())) }
+            return ReleaseUpdatePolicy.matchesExpectedSigner(signers,signing.hasMultipleSigners(),signing.hasPastSigningCertificates(),CERT)
+        }
         if(next.packageName!=ctx.packageName||next.longVersionCode!=release.code||next.longVersionCode<=installed.longVersionCode||
-            next.versionName!=release.version||certs(installed)!=setOf(CERT)||certs(next)!=setOf(CERT))
-            throw IOException("アプリの署名またはバージョンが一致しません")
+            next.versionName!=release.version||!trusted(installed)||!trusted(next))
+            throw UpdateFailure(UpdatePhase.IDENTITY, IOException("アプリの署名またはバージョンが一致しません"))
     }
-    fun download(ctx:Context,release:ReleaseUpdatePolicy.Release,checkCancelled:()->Unit={}):File{
-        if(!downloadLock.tryLock())throw IOException("更新を取得中です")
+    // No entry point accepts arbitrary files: verification and URI grant preparation are locked.
+    fun prepareInstaller(ctx:Context,release:ReleaseUpdatePolicy.Release,checkCancelled:()->Unit={}):Intent{
+        if(!downloadLock.tryLock())throw UpdateFailure(UpdatePhase.LOCK, IOException("更新を取得中です"))
         val dir=File(ctx.cacheDir,"updates")
-        val temporary=File(dir,"candidate.apk")
-        val apk=File(dir,"CrossBat-Android-"+release.code+".apk")
+        var temporary: File? = null
+        var promoted: File? = null
+        var handedOff = false
+        var phase=UpdatePhase.STORAGE
         try{
+            if(!ReleaseUpdatePolicy.validRelease(release,BuildConfig.VERSION_CODE.toLong()))
+                throw UpdateFailure(UpdatePhase.IDENTITY, IOException("Invalid release metadata"))
             if(!dir.exists()&&!dir.mkdirs())throw IOException("保存先を作成できません")
+            if(!dir.isDirectory || dir.canonicalFile != File(ctx.cacheDir.canonicalFile,"updates"))
+                throw IOException("Unexpected update directory")
+            // Keep recent grants available for the system installer; never overwrite existing URIs.
+            val expiry=System.currentTimeMillis()-24*60*60*1000L
+            val generated=Regex("CrossBat-Android-[0-9]+-[0-9a-f-]{36}\\.apk")
+            val entries=dir.listFiles()?:throw IOException("Cannot enumerate update directory")
+            entries.filter { generated.matches(it.name) && it.lastModified() in 1 until expiry }.forEach { it.delete() }
+            if((dir.listFiles()?:throw IOException("Cannot enumerate update directory")).count { generated.matches(it.name) }>=4)
+                throw IOException("Too many pending installer files")
+            val candidate=File.createTempFile("crossbat-update-", ".apk", ctx.cacheDir)
+            temporary=candidate
+            val apk=File(dir,"CrossBat-Android-${release.code}-${UUID.randomUUID()}.apk")
             checkCancelled()
+            phase=UpdatePhase.CHECKSUM
             val checksum=stream(release.sums,true){limitedRead(it,release.sumSize)}
             if(checksum.size.toLong()!=release.sumSize)throw IOException("チェックサムのサイズが一致しません")
             val expected=ReleaseUpdatePolicy.expectedHash(checksum.toString(Charsets.UTF_8))
             val digest=MessageDigest.getInstance("SHA-256")
             var count=0L
+            phase=UpdatePhase.TRANSFER
             stream(release.apk,true){input->
-                temporary.outputStream().use{output->
+                candidate.outputStream().use{output->
                     val buffer=ByteArray(32768)
                     while(true){
                         checkCancelled()
@@ -161,16 +260,46 @@ internal object AppUpdates {
                     }
                 }
             }
+            phase=UpdatePhase.INTEGRITY
             if(count!=release.size||hex(digest.digest())!=expected)throw IOException("APKのハッシュが一致しません")
             checkCancelled()
-            verifyApk(ctx,temporary,release)
-            if(apk.exists()&&!apk.delete())throw IOException("以前の更新を整理できません")
-            if(!temporary.renameTo(apk))throw IOException("更新を保存できません")
-            return apk
-        }finally{temporary.delete();downloadLock.unlock()}
-    }
-    fun installer(ctx:Context,apk:File):Intent=Intent(Intent.ACTION_VIEW).apply{
-        setDataAndType(FileProvider.getUriForFile(ctx,ctx.packageName+".updates",apk),"application/vnd.android.package-archive")
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            phase=UpdatePhase.ARCHIVE
+            verifyApk(ctx,candidate,release)
+            phase=UpdatePhase.SAVE
+            if(apk.exists() || !candidate.setReadOnly() || !candidate.renameTo(apk))
+                throw IOException("Cannot save verified APK")
+            promoted=apk
+            if(apk.canonicalFile != File(dir.canonicalFile,apk.name))
+                throw IOException("Unexpected APK path")
+            phase=UpdatePhase.INTEGRITY
+            if(!ReleaseUpdatePolicy.fileDigestMatches(apk,release.size,expected))
+                throw IOException("Saved APK digest mismatch")
+            phase=UpdatePhase.ARCHIVE
+            verifyApk(ctx,apk,release)
+            checkCancelled()
+            phase=UpdatePhase.INSTALLER
+            val intent=Intent(Intent.ACTION_VIEW).apply{
+                setDataAndType(FileProvider.getUriForFile(ctx,ctx.packageName+".updates",apk),"application/vnd.android.package-archive")
+            }
+            @Suppress("DEPRECATION")
+            val candidates=ctx.packageManager.queryIntentActivities(intent,PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY)
+                .mapNotNull { resolved -> resolved.activityInfo?.let {
+                    ReleaseUpdatePolicy.InstallerCandidate(it.packageName,it.name,it.applicationInfo.flags,
+                        it.exported && it.enabled && it.applicationInfo.enabled)
+                } }
+            val installer=ReleaseUpdatePolicy.uniqueSystemInstaller(candidates)
+                ?:throw IOException("No unique system package installer")
+            intent.component=ComponentName(installer.packageName,installer.className)
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            handedOff=true
+            return intent
+        }catch(e:CancellationException){throw e}
+        catch(e:UpdateFailure){throw e}
+        catch(e:Exception){throw UpdateFailure(phase,e)}
+        finally{
+            temporary?.delete()
+            if(!handedOff)promoted?.delete()
+            downloadLock.unlock()
+        }
     }
 }
