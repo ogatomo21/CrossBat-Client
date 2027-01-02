@@ -33,7 +33,7 @@ Windows の MSI / ZIP は Authenticode 署名を行っていません。ソー�
 
 1. 変更をレビューし、ソースを対象タグにまとめます。
 2. タグは `vMAJOR.MINOR.PATCH` に必要に応じて対象OSの接尾辞を付けます。各桁の先頭ゼロは禁止、major/minorは255以下、patchは999以下、0.0.0は禁止です。
-3. そのタグで正式版 Release を公開します。
+3. Releaseのタイトルは必ず CrossBat とタグを空白1つでつないだ表記にします（例：CrossBat v0.1.2、CrossBat v0.1.3m）。
 4. Actions で指定したOSのビルドとチェックサム生成が成功し、対象のアセットが添付されたことを確認します。
 
 | タグ例 | 対象 |
@@ -44,7 +44,7 @@ Windows の MSI / ZIP は Authenticode 署名を行っていません。ソー�
 | `v0.1.0m` | macOSのみ |
 | `v0.2.0` | 対応済み全OS |
 
-接尾辞は正式版の対象指定であり、プレリリースではありません。macOSは別のプレリリースとして対応予定で、v0.1.2の自動ビルド対象外です。
+接尾辞は正式版の対象指定であり、プレリリースではありません。macOSのm付きタグでは別のプレリリースを利用し、v0.1.2の自動ビルド対象外です。
 
 | ファイル | 用途 |
 | --- | --- |
@@ -76,3 +76,8 @@ Android・Windows の同時リリースでは両方のビルドが成功した�
 ## v0.1.2（プッシュ通知版）の例外
 
 v0.1.2はAndroid・Windowsの正式版のみ。iOS/iPadOSはv0.1.1を維持し、macOSは別のプレリリースとします。Windowsは従来のJIT自己完結型MSI/ZIPのみ配布し、Microsoft Storeには公開しません。署名済みGitタグを作成し、先にドラフトReleaseを作成します。Release buildsを手動実行し、release_tagにv0.1.2を指定します。ドラフト内のAPK・MSI・ZIP・SHA256SUMSが完成し、SHA-256・APKの既存署名・内部バージョンを照合してから公開します。このタグは公開イベントによる重複ビルドを行いません。
+
+
+## v0.1.3m（macOS試験版）
+
+Release名は必ず CrossBat {tag} とします。例：CrossBat v0.1.3m。タグは署名付きで先にGitへpushし、GitHubでプレリリースのドラフトを作成します。macOS専用GHAを release_tag=v0.1.3m として手動実行し、Apple Silicon・Intel向けのDMG・ZIPとSHA256SUMS-macosをすべて検証してから公開します。一般の最新安定版には設定しません。Developer ID署名・公証は未対応です。詳細は [macOS配布手順](macos-package.md) を参照してください。
