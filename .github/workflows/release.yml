@@ -13,6 +13,8 @@ on:
 permissions:
   contents: read
 
+cache-mode: none
+
 concurrency:
   group: release-${{ github.event.release.tag_name || inputs.release_tag }}
   cancel-in-progress: false
@@ -22,7 +24,7 @@ jobs:
     # Draft release metadata requires repository release access.
     permissions:
       contents: write
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && github.event.release.draft == false && github.event.release.tag_name != 'v0.1.2' && github.event.release.tag_name != '0.1.2') }}
+    if: ${{ github.repository == 'ogatomo21/CrossBat-Client' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'release' && github.event.release.prerelease == false && github.event.release.draft == false && github.event.release.tag_name != 'v0.1.2' && github.event.release.tag_name != '0.1.2')) }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.normalize.outputs.version }}
@@ -33,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: refs/tags/${{ github.event.release.tag_name || inputs.release_tag }}
+          ref: main
           persist-credentials: false
       - id: normalize
         env:
@@ -42,9 +44,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          python3 scripts/release_tag.py "$RELEASE_TAG" --channel native --check-existing
-          commit=$(git rev-parse HEAD)
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          commit=$(python3 scripts/verify_release_source.py --tag "$RELEASE_TAG")
+          python3 scripts/release_tag.py "$RELEASE_TAG" --channel native --check-existing --source-commit "$commit"
           [[ "$commit" == "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" ]]
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           python3 scripts/native_release_preflight.py "$RELEASE_TAG" "$EVENT_NAME"
@@ -56,14 +57,18 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.version.outputs.commit }}
+          ref: main
           persist-credentials: false
+      - name: Verify and load trusted source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          EXPECTED_COMMIT: ${{ needs.version.outputs.commit }}
+        run: python3 scripts/verify_release_source.py --tag "$RELEASE_TAG" --expected "$EXPECTED_COMMIT" --checkout
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '23'
-          cache: gradle
-          cache-dependency-path: android/**/*.gradle*
       - name: Install Android SDK
         shell: bash
         run: |
@@ -189,6 +194,7 @@ jobs:
     with:
       version: ${{ needs.version.outputs.version }}
       commit: ${{ needs.version.outputs.commit }}
+      release_tag: ${{ github.event.release.tag_name || inputs.release_tag }}
 
   publish:
     needs: [version, android, windows]
@@ -197,6 +203,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Verify trusted release source before attaching
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          EXPECTED_COMMIT: ${{ needs.version.outputs.commit }}
+        run: |
+          python3 scripts/verify_release_source.py --tag "$RELEASE_TAG" --expected "$EXPECTED_COMMIT"
+          python3 scripts/release_tag.py "$RELEASE_TAG" --channel native --check-existing --source-commit "$EXPECTED_COMMIT"
       - uses: actions/download-artifact@v4
         if: needs.version.outputs.android == 'true'
         with:

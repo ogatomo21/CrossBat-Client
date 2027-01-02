@@ -33,6 +33,9 @@ def classify(tag, event, r):
               "CrossBat-Windows-x64.zip", "SHA256SUMS"}
     assets = [a["name"] for a in r["assets"] if a["name"] in native]
     if not assets:
+        version, scope = parse(tag)
+        if event == "release" and scope == "all" and version > (0,1,2):
+            raise ValueError("combined release must be fully prepared as a draft")
         return set()
     assert event == "release" and len(assets) == len(set(assets))
     assert set(assets) == expected | {"SHA256SUMS"}, "partial/wrong native assets: refusing overwrite"

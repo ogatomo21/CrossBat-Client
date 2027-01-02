@@ -21,6 +21,9 @@ def main(tag,event,phase):
         assert not r["isDraft"]
     assets={a["name"]:a for a in r["assets"] if a["name"] in NAMES}
     if not assets:
+        # Combined new releases must have all platform assets before publication.
+        if event=="release" and not tag.endswith("i") and tag not in {"v0.1.0","v0.1.1","0.1.0","0.1.1"}:
+            raise ValueError("combined release must be fully prepared as a draft")
         return
     assert phase=="prepare" and event=="release" and set(assets)==NAMES, "existing/partial assets: refusing overwrite"
     with tempfile.TemporaryDirectory() as tmp:

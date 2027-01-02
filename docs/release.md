@@ -38,11 +38,18 @@ Windows の MSI / ZIP は Authenticode 署名を行っていません。ソー�
 
 | タグ例 | 対象 |
 | --- | --- |
-| `v0.1.3w` | Windowsのみ |
-| `v0.1.2a` | Androidのみ |
-| `v0.1.2i` | iOS/iPadOSのみ |
-| `v0.1.0m` | macOSのみ |
-| `v0.2.0` | 対応済み全OS |
+| `v0.1.7w` | Windowsのみ |
+| `v0.1.6a` | Androidのみ |
+| `v0.1.5i` | iOS/iPadOSのみ |
+| `v0.1.8m` | macOSのみ |
+| `v0.1.5` | Android・Windows・iOS/iPadOS・macOS |
+
+接尾辞なしは複数OS更新を表し、必ずしも全OSが対象ではありません。新しい共通版は `scripts/release_scopes.json` で対象OSを明示します。数値版は全プラットフォーム共通の通番です。接尾辞は配布対象を指定するためだけに使い、別の版番号の系列にはなりません。例えば `v0.1.6i` を予約した時点で `v0.1.6`、`v0.1.6a`、`v0.1.6w`、`v0.1.6m` は新規リリースに使えません。公開済み・プレリリース・下書き・ReleaseがないGitタグのすべてを予約済みとし、次は予約済みの最大数値版より大きい番号を選びます。
+
+タグを作成する前と、ドラフトの全資産を確認して公開する直前に `python scripts/release_tag.py v0.1.5i --channel ios --check-existing` を実行します（`GITHUB_REPOSITORY=ogatomo21/CrossBat-Client` を環境変数に設定、GitHub CLIで認証済みであること）。例の番号は実行時の最新予約に応じて変更し、対象OSに対応するチャネルを選びます。GHAもGitHubのタグとReleaseを全ページ参照して検証します。現在の最大番号の同一タグを再実行することはできますが、別のタグへの番号流用や過去番号の新規配布はできません。
+
+共通通番の導入以前に作成した公開済みタグ・Release・アセットは変更しません。旧公開タグの既存アセット検証のみ例外として扱い、旧版の作り直しや新規公開には利用しません。ダウンロード一覧や更新確認では、引き続き各プラットフォームに対応する最新の公開済み配布物を選びます。
+
 
 接尾辞は正式版の対象指定であり、プレリリースではありません。macOSのm付きタグでは別のプレリリースを利用し、v0.1.2の自動ビルド対象外です。
 
@@ -81,3 +88,15 @@ v0.1.2はAndroid・Windowsの正式版のみ。iOS/iPadOSはv0.1.1を維持し�
 ## v0.1.3m（macOS試験版）
 
 Release名は必ず CrossBat {tag} とします。例：CrossBat v0.1.3m。タグは署名付きで先にGitへpushし、GitHubでプレリリースのドラフトを作成します。macOS専用GHAを release_tag=v0.1.3m として手動実行し、Apple Silicon・Intel向けのDMG・ZIPとSHA256SUMS-macosをすべて検証してから公開します。一般の最新安定版には設定しません。Developer ID署名・公証は未対応です。詳細は [macOS配布手順](macos-package.md) を参照してください。
+
+
+## CI の信頼境界
+
+公式配布の手動起動は正規リポジトリの main ブランチに限定します。まず main の検証コードで、厳密なタグ形式、GitHub が検証済みと判定した署名付き annotated tag、main の祖先であるコミット、実際のコミット SHA の一致を確認します。各ビルドでも再検証してから、対象コミットだけを detached HEAD として取得します。プレビューは main の実行 SHA を検証します。配布物を添付する権限付きジョブはタグのソースコードをチェックアウト・実行せず、信頼済み main の検証処理と固定された資産検証・アップロードだけを行います。チェックアウトの資格情報保持やリリースビルドの共有キャッシュは利用せず、GitHub Actions の `cache-mode: none` で復元・保存を禁止します。署名の検証と main の祖先チェックに加え、main とリリースタグの変更権限を管理者に限定してください。既存の公開タグ・配布物は変更しません。
+
+
+## v0.1.5（全4プラットフォーム共通版）
+
+Windows は従来の標準 JIT 版 MSI と ZIP を配布し、Microsoft Store には公開しません。タグの署名・コミットを検証し、ソース版内の配布範囲マニフェストと main の記載が一致することを各 CI で確認します。ドラフトに Android APK、Windows MSI・ZIP と共通 SHA256SUMS、macOS の2種類のDMG・ZIP と SHA256SUMS-macos、iOS/iPadOS の3種類の署名済みショートカットと SHA256SUMS-ios の計13資産が揃ってから公開します。macOS はアドホック署名のみの試験版であり、公証・Developer ID署名は未実施です。
+
+iOS/iPadOS の今回は手動署名を使用します。GHA の Build three iOS shortcuts を `release_tag=v0.1.5`、`unsigned_only=true` で実行すると正規化済みの署名前3ファイルと SHA256SUMS-unsigned-ios が検証用 artifact にのみ保存され、署名サービスの呼び出しや Release への添付は行いません。手動署名後には元の未署名データとの完全比較、GHA の正規化結果との処理内容照合、署名済みファイルのハッシュ確認を経て添付します。

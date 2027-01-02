@@ -11,7 +11,7 @@ class NativePreflightTests(unittest.TestCase):
     def test_scope(self):
         self.assertEqual(expected_names("v0.1.3a"), {"CrossBat-Android.apk"})
         self.assertEqual(expected_names("v0.1.2i"), set())
-        self.assertEqual(len(expected_names("v0.2.0")), 3)
+        self.assertEqual(expected_names("v0.1.5"), {"CrossBat-Android.apk","CrossBat-Windows-x64.msi","CrossBat-Windows-x64.zip"})
     def test_draft(self):
         self.assertEqual(classify("v0.1.3a","workflow_dispatch",self.release([],True)),set())
         with self.assertRaises(AssertionError):

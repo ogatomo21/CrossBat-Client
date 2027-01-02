@@ -16,6 +16,8 @@ on:
 permissions:
   contents: read
 
+cache-mode: none
+
 concurrency:
   group: macos-${{ github.event.release.tag_name || inputs.release_tag || github.run_id }}
   cancel-in-progress: false
@@ -25,7 +27,7 @@ jobs:
     # Access to draft release metadata is required.
     permissions:
       contents: write
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && github.event.release.prerelease && !github.event.release.draft && endsWith(github.event.release.tag_name, 'm'))
+    if: ${{ github.repository == 'ogatomo21/CrossBat-Client' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'release' && !github.event.release.draft)) }}
     runs-on: ubuntu-latest
     outputs:
       selected: ${{ steps.normalize.outputs.selected }}
@@ -35,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ (github.event.release.tag_name || inputs.release_tag) && format('refs/tags/{0}', github.event.release.tag_name || inputs.release_tag) || github.sha }}
+          ref: main
           persist-credentials: false
       - id: normalize
         env:
@@ -45,29 +47,36 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          commit=$(git rev-parse HEAD)
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          commit=$(python3 scripts/verify_release_source.py --tag "$RELEASE_TAG")
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           if [[ "$EVENT_NAME" == workflow_dispatch && -z "$RELEASE_TAG" ]]; then
             [[ "$INPUT_VERSION" =~ ^v?(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]
-            python3 scripts/release_tag.py "$INPUT_VERSION" --channel macos --macos-enabled
+            python3 scripts/release_tag.py "${INPUT_VERSION}m" --channel macos --macos-enabled
             echo "mode=preview" >> "$GITHUB_OUTPUT"
           else
             [[ -z "$INPUT_VERSION" ]]
-            [[ "$RELEASE_TAG" =~ ^v?(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})m$ ]]
+            [[ "$RELEASE_TAG" =~ ^v?(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})[waim]?$ ]]
+            GITHUB_OUTPUT="$RUNNER_TEMP/macos-version" python3 scripts/release_tag.py "$RELEASE_TAG" --channel macos --macos-enabled --check-existing --source-commit "$commit"
+            cat "$RUNNER_TEMP/macos-version" >> "$GITHUB_OUTPUT"
+            if ! grep -qx 'selected=true' "$RUNNER_TEMP/macos-version"; then
+              echo "mode=skip" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             [[ "$commit" == "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" ]]
             release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,isDraft,isPrerelease,assets)
             mode=$(printf '%s' "$release" | python3 -c '
           import json,os,re,sys
           r=json.load(sys.stdin)
-          assert r["tagName"]==os.environ["RELEASE_TAG"] and r["name"]=="CrossBat "+os.environ["RELEASE_TAG"] and r["isPrerelease"]
+          assert r["tagName"]==os.environ["RELEASE_TAG"] and r["name"]=="CrossBat "+os.environ["RELEASE_TAG"] and r["isPrerelease"] == os.environ["RELEASE_TAG"].endswith("m")
           assert r["isDraft"] == (os.environ["EVENT_NAME"] == "workflow_dispatch")
           required={"CrossBat-macOS-arm64.dmg","CrossBat-macOS-x86_64.dmg","CrossBat-macOS-arm64.zip","CrossBat-macOS-x86_64.zip","SHA256SUMS-macos"}
-          assets={a["name"]:a for a in r["assets"]}
+          assets={a["name"]:a for a in r["assets"] if a["name"] in required}
           if assets:
               assert set(assets)==required and all(a.get("size",0)>0 and a.get("state")=="uploaded" and re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest") or "") for a in assets.values()), "unexpected or incomplete macOS assets"
               print("complete")
-          else: print("draft" if r["isDraft"] else "published")
+          else:
+              assert r["isDraft"] or os.environ["RELEASE_TAG"].endswith("m"), "combined release must be fully prepared as a draft"
+              print("draft" if r["isDraft"] else "published")
           ')
             echo "mode=$mode" >> "$GITHUB_OUTPUT"
             if [[ "$mode" == complete ]]; then
@@ -77,7 +86,7 @@ jobs:
               RELEASE_JSON="$release" python3 - "$tmp/SHA256SUMS-macos" <<'PY'
           from pathlib import Path
           import hashlib,json,os,sys
-          assets={a["name"]:a["digest"] for a in json.loads(os.environ["RELEASE_JSON"])["assets"]}
+          assets={a["name"]:a["digest"] for a in json.loads(os.environ["RELEASE_JSON"])["assets"] if a["name"].startswith("CrossBat-macOS-") or a["name"]=="SHA256SUMS-macos"}
           sums=Path(sys.argv[1]).read_bytes()
           assert assets.pop("SHA256SUMS-macos") == "sha256:"+hashlib.sha256(sums).hexdigest()
           lines=sums.decode("ascii").splitlines()
@@ -86,8 +95,6 @@ jobs:
           assert {name:"sha256:"+digest for digest,name in pairs} == assets
           PY
               echo "selected=false" >> "$GITHUB_OUTPUT"
-            else
-              python3 scripts/release_tag.py "$RELEASE_TAG" --channel macos --macos-enabled --check-existing
             fi
           fi
   build:
@@ -106,8 +113,17 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ needs.version.outputs.commit }}
+          ref: main
           persist-credentials: false
+      - name: Verify and load trusted source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          EXPECTED_COMMIT: ${{ needs.version.outputs.commit }}
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_release_source.py --tag "$RELEASE_TAG" --expected "$EXPECTED_COMMIT" --checkout
       - name: Set numeric package version
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
@@ -143,6 +159,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Verify trusted release source before attaching
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          EXPECTED_COMMIT: ${{ needs.version.outputs.commit }}
+        run: |
+          python3 scripts/verify_release_source.py --tag "$RELEASE_TAG" --expected "$EXPECTED_COMMIT"
+          python3 scripts/release_tag.py "$RELEASE_TAG" --channel macos --macos-enabled --check-existing --source-commit "$EXPECTED_COMMIT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: crossbat-macos-arm64
@@ -190,6 +218,6 @@ jobs:
           PY
           sha256sum CrossBat-macOS-arm64.dmg CrossBat-macOS-x86_64.dmg CrossBat-macOS-arm64.zip CrossBat-macOS-x86_64.zip > SHA256SUMS-macos
           sha256sum -c SHA256SUMS-macos
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,isDraft,isPrerelease,assets | python3 -c 'import os,json,sys; r=json.load(sys.stdin); assert r["tagName"]==os.environ["RELEASE_TAG"] and r["name"]=="CrossBat "+os.environ["RELEASE_TAG"] and r["isDraft"]==(os.environ["RELEASE_MODE"]=="draft") and r["isPrerelease"]; assert not r["assets"], "macOS release assets already exist"'
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,isDraft,isPrerelease,assets | python3 -c 'import os,json,sys; r=json.load(sys.stdin); assert r["tagName"]==os.environ["RELEASE_TAG"] and r["name"]=="CrossBat "+os.environ["RELEASE_TAG"] and r["isDraft"]==(os.environ["RELEASE_MODE"]=="draft") and r["isPrerelease"]==os.environ["RELEASE_TAG"].endswith("m"); assert not any(a["name"] in {"CrossBat-macOS-arm64.dmg","CrossBat-macOS-x86_64.dmg","CrossBat-macOS-arm64.zip","CrossBat-macOS-x86_64.zip","SHA256SUMS-macos"} for a in r["assets"]), "macOS release assets already exist"'
           [[ "$RELEASE_COMMIT" == "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" ]]
           gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -- CrossBat-macOS-arm64.dmg CrossBat-macOS-x86_64.dmg CrossBat-macOS-arm64.zip CrossBat-macOS-x86_64.zip SHA256SUMS-macos

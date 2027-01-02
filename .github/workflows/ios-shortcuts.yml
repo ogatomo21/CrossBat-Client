@@ -7,10 +7,17 @@ on:
         required: false
         default: ''
         type: string
+      unsigned_only:
+        description: Generate normalized unsigned files for manual signing (no release attachment)
+        required: false
+        default: false
+        type: boolean
   release:
     types: [published]
 permissions:
   contents: read
+
+cache-mode: none
 concurrency:
   group: ios-release-${{ github.event.release.tag_name || inputs.release_tag || github.run_id }}
   cancel-in-progress: false
@@ -18,7 +25,7 @@ jobs:
   version:
     permissions:
       contents: write
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft)
+    if: ${{ github.repository == 'ogatomo21/CrossBat-Client' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft)) }}
     runs-on: ubuntu-latest
     outputs:
       selected: ${{ steps.normalize.outputs.selected }}
@@ -27,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ (github.event.release.tag_name || inputs.release_tag) && format('refs/tags/{0}', github.event.release.tag_name || inputs.release_tag) || github.sha }}
+          ref: main
           persist-credentials: false
       - id: normalize
         env:
@@ -37,19 +44,18 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          commit=$(git rev-parse HEAD)
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          commit=$(python3 scripts/verify_release_source.py --tag "$RELEASE_TAG")
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           if [[ "$EVENT_NAME" == workflow_dispatch && -z "$RELEASE_TAG" ]]; then
             echo selected=true >> "$GITHUB_OUTPUT"
           else
             [[ "$commit" == "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" ]]
             if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
-              [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+i$ ]]
+              [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+i?$ ]]
             fi
             args=()
             [[ "$MACOS_ENABLED" != true ]] || args+=(--macos-enabled)
-            GITHUB_OUTPUT="$RUNNER_TEMP/ios-version" python3 scripts/release_tag.py "$RELEASE_TAG" --channel ios --check-existing "${args[@]}"
+            GITHUB_OUTPUT="$RUNNER_TEMP/ios-version" python3 scripts/release_tag.py "$RELEASE_TAG" --channel ios --check-existing --source-commit "$commit" "${args[@]}"
             cat "$RUNNER_TEMP/ios-version" >> "$GITHUB_OUTPUT"
             if grep -qx 'selected=true' "$RUNNER_TEMP/ios-version"; then
               python3 ios/release_preflight.py "$RELEASE_TAG" "$EVENT_NAME" prepare
@@ -63,8 +69,17 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ needs.version.outputs.commit }}
+          ref: main
           persist-credentials: false
+      - name: Verify and load trusted source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          EXPECTED_COMMIT: ${{ needs.version.outputs.commit }}
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_release_source.py --tag "$RELEASE_TAG" --expected "$EXPECTED_COMMIT" --checkout
       - name: Obtain pinned Cherri v3.0.1
         shell: bash
         run: |
@@ -98,7 +113,23 @@ jobs:
             python3 ios/normalize.py "ios/src/${variant}_unsigned.shortcut" "$RUNNER_TEMP/unsigned/$variant.shortcut" "$mode"
             plutil -lint "$RUNNER_TEMP/unsigned/$variant.shortcut"
           done
+      - name: Prepare normalized files for manual signing
+        if: github.event_name == 'workflow_dispatch' && inputs.unsigned_only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p manual/unsigned
+          cp "$RUNNER_TEMP/unsigned/"*.shortcut manual/unsigned/
+          (cd manual && shasum -a 256 unsigned/*.shortcut > SHA256SUMS-unsigned-ios)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'workflow_dispatch' && inputs.unsigned_only
+        with:
+          name: CrossBat-iOS-unsigned
+          path: manual/
+          if-no-files-found: error
+          retention-days: 7
       - name: Sign normalized bytes and verify extracted workflow
+        if: github.event_name != 'workflow_dispatch' || !inputs.unsigned_only
         shell: bash
         run: |
           set -euo pipefail
@@ -114,6 +145,7 @@ jobs:
           done
           (cd dist && shasum -a 256 *.shortcut > SHA256SUMS-ios)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name != 'workflow_dispatch' || !inputs.unsigned_only
         with:
           name: CrossBat-iOS-shortcuts
           path: dist/
@@ -121,7 +153,7 @@ jobs:
           retention-days: 7
 
   publish:
-    if: needs.version.outputs.selected == 'true' && (github.event_name == 'release' || inputs.release_tag != '')
+    if: needs.version.outputs.selected == 'true' && (github.event_name == 'release' || (inputs.release_tag != '' && !inputs.unsigned_only))
     needs: [version, sign]
     runs-on: ubuntu-latest
     permissions:
@@ -129,7 +161,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ needs.version.outputs.commit }}
+          ref: main
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -141,8 +173,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
           EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_COMMIT: ${{ needs.version.outputs.commit }}
         run: |
           set -euo pipefail
+          python3 scripts/verify_release_source.py --tag "$RELEASE_TAG" --expected "$EXPECTED_COMMIT"
+          python3 scripts/release_tag.py "$RELEASE_TAG" --channel ios --check-existing --source-commit "$EXPECTED_COMMIT"
           python3 ios/release_preflight.py "$RELEASE_TAG" "$EVENT_NAME" attach
           cd dist
           sha256sum -c SHA256SUMS-ios

@@ -7,6 +7,10 @@ on:
         description: Validated release version (MAJOR.MINOR.PATCH)
         required: true
         type: string
+      release_tag:
+        description: Verified annotated release tag
+        required: true
+        type: string
       commit:
         description: Verified source commit SHA
         required: true
@@ -14,6 +18,8 @@ on:
 
 permissions:
   contents: read
+
+cache-mode: none
 
 jobs:
   windows:
@@ -25,8 +31,18 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.commit }}
+          ref: main
           persist-credentials: false
+
+      - name: Verify and load trusted source
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          EXPECTED_COMMIT: ${{ inputs.commit }}
+        run: |
+          python scripts/verify_release_source.py --tag "$env:RELEASE_TAG" --expected "$env:EXPECTED_COMMIT" --checkout
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Set up .NET 10
         uses: actions/setup-dotnet@v4
