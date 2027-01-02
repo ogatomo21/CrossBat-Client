@@ -1,5 +1,6 @@
 """Validate compiled Cherri and preserve iOS 15 numeric/array serialization."""
 import plistlib,sys,json
+from validate_normalized import validate
 from pathlib import Path
 src,dst=map(Path,sys.argv[1:3])
 mode=sys.argv[3]
@@ -44,4 +45,5 @@ assert p['WFWorkflowMinimumClientVersion']==900
 dst.parent.mkdir(parents=True,exist_ok=True)
 dst.write_bytes(plistlib.dumps(p,fmt=plistlib.FMT_BINARY,sort_keys=False))
 assert plistlib.loads(dst.read_bytes())==p
+validate(p,mode)
 print(f'{mode}: {len(a)} actions; numeric level, metadata, import question, POST and no embedded URL verified')

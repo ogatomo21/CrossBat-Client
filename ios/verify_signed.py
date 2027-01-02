@@ -17,14 +17,20 @@ offset = auth_len + 0x495c
 stream = signed[offset:]
 assert stream.startswith(b"bvx"), "Unsupported compressed archive"
 # Apple's compression library (LZFSE 0x801). The template fits in one block.
-lib = ctypes.CDLL("/usr/lib/libcompression.dylib")
-lib.compression_decode_buffer.restype = ctypes.c_size_t
-lib.compression_decode_buffer.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_int]
-buf = ctypes.create_string_buffer(4_000_000)
-src = ctypes.create_string_buffer(stream)
-count = lib.compression_decode_buffer(buf, len(buf), src, len(stream), None, 0x801)
-assert 0 < count < len(buf), "Unable to decompress bounded signed archive"
-archive = buf.raw[:count]
+if sys.platform == "win32":
+    # Optional isolated lzfse wheel is used only for local verification on Windows.
+    import lzfse
+    archive = lzfse.decompress(stream)
+    assert 0 < len(archive) < 4_000_000
+else:
+    lib = ctypes.CDLL("/usr/lib/libcompression.dylib")
+    lib.compression_decode_buffer.restype = ctypes.c_size_t
+    lib.compression_decode_buffer.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_int]
+    buf = ctypes.create_string_buffer(4_000_000)
+    src = ctypes.create_string_buffer(stream)
+    count = lib.compression_decode_buffer(buf, len(buf), src, len(stream), None, 0x801)
+    assert 0 < count < len(buf), "Unable to decompress bounded signed archive"
+    archive = buf.raw[:count]
 entries = {}
 pos = 0
 while pos < len(archive):

@@ -1,36 +1,59 @@
 name: Build three iOS shortcuts
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing stable draft iOS tag (empty = build preview artifact only)
+        required: false
+        default: ''
+        type: string
   release:
     types: [published]
 permissions:
   contents: read
+concurrency:
+  group: ios-release-${{ github.event.release.tag_name || inputs.release_tag || github.run_id }}
+  cancel-in-progress: false
 jobs:
   version:
+    permissions:
+      contents: write
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft)
     runs-on: ubuntu-latest
     outputs:
       selected: ${{ steps.normalize.outputs.selected }}
       version: ${{ steps.normalize.outputs.version }}
+      commit: ${{ steps.normalize.outputs.commit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event_name == 'release' && format('refs/tags/{0}', github.event.release.tag_name) || github.sha }}
+          ref: ${{ (github.event.release.tag_name || inputs.release_tag) && format('refs/tags/{0}', github.event.release.tag_name || inputs.release_tag) || github.sha }}
           persist-credentials: false
       - id: normalize
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
           GH_TOKEN: ${{ github.token }}
           MACOS_ENABLED: ${{ vars.MACOS_RELEASES_ENABLED }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+          commit=$(git rev-parse HEAD)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" == workflow_dispatch && -z "$RELEASE_TAG" ]]; then
             echo selected=true >> "$GITHUB_OUTPUT"
           else
+            [[ "$commit" == "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" ]]
+            if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+              [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+i$ ]]
+            fi
             args=()
             [[ "$MACOS_ENABLED" != true ]] || args+=(--macos-enabled)
-            python3 scripts/release_tag.py "$RELEASE_TAG" --channel ios --check-existing "${args[@]}"
+            GITHUB_OUTPUT="$RUNNER_TEMP/ios-version" python3 scripts/release_tag.py "$RELEASE_TAG" --channel ios --check-existing "${args[@]}"
+            cat "$RUNNER_TEMP/ios-version" >> "$GITHUB_OUTPUT"
+            if grep -qx 'selected=true' "$RUNNER_TEMP/ios-version"; then
+              python3 ios/release_preflight.py "$RELEASE_TAG" "$EVENT_NAME" prepare
+            fi
           fi
   sign:
     needs: version
@@ -40,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event_name == 'release' && format('refs/tags/{0}', github.event.release.tag_name) || github.sha }}
+          ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
       - name: Obtain pinned Cherri v3.0.1
         shell: bash
@@ -75,7 +98,7 @@ jobs:
             python3 ios/normalize.py "ios/src/${variant}_unsigned.shortcut" "$RUNNER_TEMP/unsigned/$variant.shortcut" "$mode"
             plutil -lint "$RUNNER_TEMP/unsigned/$variant.shortcut"
           done
-      - name: Sign using Cherri's documented Shortcuty client and verify contents
+      - name: Sign normalized bytes and verify extracted workflow
         shell: bash
         run: |
           set -euo pipefail
@@ -85,12 +108,9 @@ jobs:
               CrossBat-Charging) mode=charging;;
               CrossBat-Discharging) mode=discharging;;
             esac
-            "$CHERRI" "ios/src/$variant.cherri" --signing-server=shortcuty --share=anyone --debug > "$RUNNER_TEMP/cherri-sign.log" 2>&1 || { tail -n 15 "$RUNNER_TEMP/cherri-sign.log"; exit 1; }
-            test -s "ios/src/$variant.shortcut"
-            test -s "ios/src/$variant.plist"
-            python3 ios/normalize.py "ios/src/$variant.plist" "$RUNNER_TEMP/normalized-check.shortcut" "$mode"
-            python3 ios/verify_signed.py "ios/src/$variant.plist" "ios/src/$variant.shortcut" "$RUNNER_TEMP/extracted.plist"
-            cp "ios/src/$variant.shortcut" "dist/$variant.shortcut"
+            python3 ios/sign_normalized.py "$RUNNER_TEMP/unsigned/$variant.shortcut" "dist/$variant.shortcut" "$mode"
+            python3 ios/verify_signed.py "$RUNNER_TEMP/unsigned/$variant.shortcut" "dist/$variant.shortcut" "$RUNNER_TEMP/extracted-$variant.plist"
+            python3 ios/validate_normalized.py "$RUNNER_TEMP/extracted-$variant.plist" "$mode"
           done
           (cd dist && shasum -a 256 *.shortcut > SHA256SUMS-ios)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -101,24 +121,29 @@ jobs:
           retention-days: 7
 
   publish:
-    if: github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft
-    needs: sign
+    if: needs.version.outputs.selected == 'true' && (github.event_name == 'release' || inputs.release_tag != '')
+    needs: [version, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: CrossBat-iOS-shortcuts
           path: dist
-      - name: Verify and attach iOS release assets
+      - name: Verify and attach iOS release assets without overwriting
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          python3 ios/release_preflight.py "$RELEASE_TAG" "$EVENT_NAME" attach
           cd dist
           sha256sum -c SHA256SUMS-ios
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets | python3 -c 'import json,sys; r=json.load(sys.stdin); assert not r["isDraft"] and not r["isPrerelease"]; assert not ({"CrossBat.shortcut","CrossBat-Charging.shortcut","CrossBat-Discharging.shortcut","SHA256SUMS-ios"} & {a["name"] for a in r["assets"]}), "iOS release assets already exist"'
           gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -- CrossBat.shortcut CrossBat-Charging.shortcut CrossBat-Discharging.shortcut SHA256SUMS-ios
