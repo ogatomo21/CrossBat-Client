@@ -71,6 +71,8 @@ public struct AlertState: Codable, Equatable {
 
 public struct SessionState: Codable, Equatable {
     public var token: String
+    // nil is a legacy session: never force it through onboarding.
+    public var setupCompleted: Bool? = nil
     public var paused = false
     public var queue = QueueState()
     public var alerts = AlertState()

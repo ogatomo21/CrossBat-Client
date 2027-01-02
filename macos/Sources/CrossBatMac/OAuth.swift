@@ -23,10 +23,13 @@ private final class Loopback {
     private var result: CheckedContinuation<(String, UInt16), Error>?
     private let state: String
     private var accepted = false
+    private var cancelled = false
     init(state: String) { self.state = state }
     func receive(makeURL: @escaping (UInt16) -> URL?) async throws -> (String, UInt16) {
+        try await withTaskCancellationHandler(operation: {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
+                if self.cancelled { continuation.resume(throwing: CancellationError()); return }
                 self.result = continuation
                 do {
                     let params = NWParameters.tcp
@@ -43,6 +46,7 @@ private final class Loopback {
                                 self.finish(.failure(CrossBatError.invalidLogin)); return
                             }
                             DispatchQueue.main.async {
+                                guard self.queue.sync(execute: { !self.cancelled && self.result != nil }) else { return }
                                 if !NSWorkspace.shared.open(url) {
                                     self.queue.async { self.finish(.failure(CrossBatError.invalidLogin)) }
                                 }
@@ -67,6 +71,12 @@ private final class Loopback {
                 } catch { self.finish(.failure(error)) }
             }
         }
+        }, onCancel: {
+            self.queue.async {
+                self.cancelled = true
+                self.finish(.failure(CancellationError()))
+            }
+        })
     }
     private func read(_ connection: NWConnection, data: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] bytes, _, complete, error in
@@ -114,10 +124,12 @@ private final class Loopback {
 
 enum OAuth {
     static func login(api: API) async throws -> String {
+        try Task.checkCancellation()
         let config: Configuration = try await api.get("config")
         guard let id = config.desktopClientId, !id.isEmpty, id.utf8.count <= 512 else { throw CrossBatError.invalidLogin }
         let nonce: AuthChallenge = try await api.post("auth/challenge", values: [:])
         guard !nonce.nonce.isEmpty, nonce.nonce.utf8.count <= 512 else { throw CrossBatError.invalidLogin }
+        try Task.checkCancellation()
         let state = try random(24), verifier = try random(32)
         let challenge = base64url(Data(SHA256.hash(data: Data(verifier.utf8))))
         let loopback = Loopback(state: state)
@@ -132,8 +144,10 @@ enum OAuth {
             ]
             return url.url
         }
+        try Task.checkCancellation()
         do {
             let response: AuthToken = try await api.post("auth/google", values: ["client":"macos","code":code,"port":Int(port),"verifier":verifier])
+            try Task.checkCancellation()
             guard API.validToken(response.token) else { throw CrossBatError.invalidResponse }
             return response.token
         } catch CrossBatError.http(400) {

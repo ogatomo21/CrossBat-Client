@@ -13,6 +13,13 @@ import CrossBatCore
     @Published private(set) var message = "CrossBat"
     @Published private(set) var notificationMessage = "Web版で端末ごとの通知条件を設定できます。"
     @Published private(set) var nextUpdate: Date?
+    @Published private(set) var setupStep: SetupStep? = .welcome
+    @Published private(set) var setupAccountReady = false
+    @Published private(set) var setupError: String?
+    @Published private(set) var cancellingLogin = false
+    private var loginTask: Task<Void, Never>?
+    var canEnroll: Bool { signedIn && !linked && battery != nil && setupAccountReady && !busy && !storageBlocked && !selection.isEmpty && !enrollName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && enrollName.trimmingCharacters(in: .whitespacesAndNewlines).count <= 64 }
+
     @Published var enrollName = Host.current().localizedName ?? "Mac"
     @Published var selection = supportedFields
     private let api = API()
@@ -34,6 +41,7 @@ import CrossBatCore
         if !notificationAvailable { notificationMessage = "通知はCrossBat.appから起動した場合に利用できます。" }
         do {
             session = try Keychain.load()
+            setupStep = SetupFlow.initial(session: session)
             if let saved = session { selection = saved.queue.fields.isEmpty ? supportedFields : saved.queue.fields }
         } catch {
             storageBlocked = true
@@ -47,6 +55,7 @@ import CrossBatCore
         if signedIn { begin { try await self.refresh(send: true) } }
     }
     func stop() {
+        loginTask?.cancel()
         timer?.invalidate(); timer = nil
         if let observer = wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         wakeObserver = nil
@@ -54,6 +63,7 @@ import CrossBatCore
     private func begin(_ work: @escaping @MainActor () async throws -> Void) {
         guard !busy, !storageBlocked else { return }
         busy = true
+        setupError = nil
         Task { @MainActor in
             defer { busy = false }
             do { try await work(); failures = 0; nextUpdate = nil }
@@ -65,6 +75,7 @@ import CrossBatCore
                 failures = min(5, failures + 1); nextUpdate = Date().addingTimeInterval(retryDelay(failures))
                 message = (error as? CrossBatError)?.localizedDescription ?? "通信できません。少し時間をおいて再試行します。"
                 if queueCount > 0 { message += " 未送信 \(queueCount) 件" }
+                if setupStep != nil { setupError = message }
             }
         }
     }
@@ -75,6 +86,7 @@ import CrossBatCore
     }
     private func clearSession() throws {
         session = nil; devices = []; email = ""; previous = nil
+        setupStep = .welcome; setupAccountReady = false; setupError = nil
         lastSample = .distantPast; lastRefresh = .distantPast; nextAlert = .distantPast; alertFailures = 0
         try Keychain.clear()
         if notificationAvailable {
@@ -83,12 +95,80 @@ import CrossBatCore
         }
     }
     func login() {
-        guard !signedIn else { return }
-        begin {
-            self.message = "ブラウザでGoogleログインを完了してください。"
-            let token = try await OAuth.login(api: self.api)
-            try self.save(SessionState(token: token))
-            try await self.refresh(send: true)
+        guard !signedIn, !busy, !storageBlocked, loginTask == nil else { return }
+        setupStep = .browser; setupError = nil; cancellingLogin = false; busy = true
+        message = "ブラウザでGoogleログインを完了してください。"
+        loginTask = Task { @MainActor in
+            defer { self.busy = false; self.cancellingLogin = false; self.loginTask = nil }
+            do {
+                let token = try await OAuth.login(api: self.api)
+                try Task.checkCancellation()
+                var next = SessionState(token: token); next.setupCompleted = false
+                try self.save(next)
+                self.setupStep = .account
+                try await self.refresh(send: true)
+                self.failures = 0; self.nextUpdate = nil
+            } catch is CancellationError {
+                self.setupStep = self.signedIn ? .account : .welcome
+                self.message = "ログインをキャンセルしました。"
+            } catch {
+                if Task.isCancelled {
+                    self.setupStep = self.signedIn ? .account : .welcome
+                    self.message = "ログインをキャンセルしました。"
+                    return
+                }
+                if let failure = error as? CrossBatError, case .http(401) = failure {
+                    do { try self.clearSession() } catch { self.storageBlocked = true }
+                }
+                if let failure = error as? CrossBatError, case .storage = failure { self.storageBlocked = true }
+                self.setupStep = self.signedIn ? .account : .welcome
+                self.message = (error as? CrossBatError)?.localizedDescription ?? "ログインできませんでした。接続を確認して再試行してください。"
+                self.setupError = self.message
+            }
+        }
+    }
+    func cancelLogin() {
+        guard let loginTask, !signedIn else { return }
+        cancellingLogin = true
+        message = "ログインをキャンセルしています。"
+        loginTask.cancel()
+    }
+    func setupBack() {
+        guard !busy, let current = setupStep, let previous = SetupFlow.previous(current) else { return }
+        setupError = nil; setupStep = previous
+    }
+    func setupContinueAccount() {
+        guard signedIn, !busy else { return }
+        if setupAccountReady { setupStep = SetupFlow.afterAccount(ready: true); setupError = nil }
+        else { refreshNow() }
+    }
+    func setupContinueDevice(viewingOnly: Bool = false) {
+        guard signedIn, !busy, setupAccountReady else { return }
+        setupStep = SetupFlow.afterDevice(linked: linked, hasBattery: battery != nil, viewingOnly: viewingOnly)
+        setupError = nil
+    }
+    func setupContinueNotifications() {
+        guard !busy else { return }
+        setupError = nil; setupStep = .complete
+    }
+    func finishSetup() {
+        guard var current = session, !busy, !storageBlocked else { return }
+        current.setupCompleted = true
+        do {
+            try save(current); setupStep = nil; setupError = nil
+        } catch {
+            storageBlocked = true; setupError = "設定を保存できませんでした。Keychainを確認してください。"
+        }
+    }
+    func resumeSetup() {
+        guard var current = session, !linked, !busy, !storageBlocked else { return }
+        current.setupCompleted = false
+        do {
+            try save(current); setupError = nil
+            setupStep = setupAccountReady ? .device : .account
+            if !setupAccountReady { refreshNow() }
+        } catch {
+            storageBlocked = true; message = "設定を保存できませんでした。Keychainを確認してください。"
         }
     }
     func logout() {
@@ -128,18 +208,21 @@ import CrossBatCore
         if !value { syncNow() }
     }
     func enroll() {
-        guard battery != nil, let token = session?.token, !linked else { return }
+        guard canEnroll, let token = session?.token else { return }
         let name = enrollName.trimmingCharacters(in: .whitespacesAndNewlines)
         let fields = Array(selection.intersection(supportedFields)).sorted()
         guard !name.isEmpty, name.count <= 64, !fields.isEmpty else { message = "端末名と送信項目を選んでください。"; return }
         begin {
+            // A POST may have succeeded even if its response or refresh fails. Recheck before retrying.
+            self.setupAccountReady = false
             try await self.api.postVoid("devices", token: token, values: ["name":name,"fields":fields])
             try await self.refresh(send: true)
         }
     }
     func reconnect(_ device: Device) {
-        guard device.kind == "macos", !linked, battery != nil, let token = session?.token else { return }
+        guard device.kind == "macos", !linked, battery != nil, setupAccountReady, let token = session?.token else { return }
         begin {
+            self.setupAccountReady = false
             try await self.api.postVoid(API.devicePath(device.id, action: "connect"), token: token, values: [:])
             try await self.refresh(send: true)
         }
@@ -172,7 +255,7 @@ import CrossBatCore
         if changed {
             current.queue.configure(device: me.device, fields: fields)
             if let id = capturedId { current.queue.rows.removeAll { $0.eventId == id } }
-            selection = fields.isEmpty ? supportedFields : fields
+            if me.device != nil || current.queue.device != nil { selection = fields.isEmpty ? supportedFields : fields }
             if capture && me.device != nil, let report = currentBattery?.report(fields: fields, at: now) {
                 current.queue.enqueue(report); lastSample = now; previous = currentBattery
             }
@@ -187,6 +270,8 @@ import CrossBatCore
         }
         let list: [Device] = try await api.get("devices", token: current.token)
         devices = list; lastRefresh = now
+        setupAccountReady = true
+        if setupStep == .account { setupStep = SetupFlow.afterAccount(ready: true) }
         await pollAlerts()
         let prefix = currentBattery == nil ? "バッテリー非搭載・閲覧専用　" : current.queue.device == nil ? "閲覧中　" : ""
         message = prefix + now.formatted(date: .omitted, time: .shortened) + " 更新" + (queueCount > 0 ? "　未送信 \(queueCount) 件" : "")

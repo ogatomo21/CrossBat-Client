@@ -1,14 +1,24 @@
 import SwiftUI
 import AppKit
+import Combine
 import UserNotifications
 import CrossBatCore
 
 @main struct CrossBatMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    var body: some Scene { Settings { EmptyView() } }
+    var body: some Scene {
+        Settings { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("設定…") { delegate.openSettings() }
+                        .keyboardShortcut(",", modifiers: .command)
+                }
+                SidebarCommands()
+            }
+    }
 }
 
-enum Page: String, CaseIterable {
+enum Page: String, CaseIterable, Hashable {
     case devices, updates, settings
     var label: String {
         switch self { case .devices: return "端末"; case .updates: return "更新"; case .settings: return "設定" }
@@ -28,6 +38,8 @@ enum Page: String, CaseIterable {
     private var status: NSStatusItem?
     private var menu: NSMenu?
     private var syncItem: NSMenuItem?
+    private var setupObserver: AnyCancellable?
+    private var setupWindowMode: Bool?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -36,13 +48,27 @@ enum Page: String, CaseIterable {
         let window = NSWindow(contentViewController: controller)
         window.title = "CrossBat"
         window.styleMask = [.titled,.closable,.miniaturizable,.resizable]
-        window.setContentSize(NSSize(width: 545, height: 690))
-        window.minSize = NSSize(width: 350, height: 440)
+        window.setContentSize(NSSize(width: 540, height: 520))
+        window.minSize = NSSize(width: 410, height: 440)
         window.isReleasedWhenClosed = false; window.delegate = self
         window.center(); self.window = window
         setupStatusItem()
         model.start()
+        observeSetupWindow()
         show()
+    }
+    private func observeSetupWindow() {
+        setupObserver = model.$setupStep.map { $0 != nil }.removeDuplicates().sink { [weak self] setup in
+            self?.resizeForSetup(setup)
+        }
+    }
+    private func resizeForSetup(_ setup: Bool) {
+        guard setupWindowMode != setup, let window else { return }
+        setupWindowMode = setup
+        window.title = setup ? "CrossBat 初期設定" : "CrossBat"
+        window.minSize = setup ? NSSize(width: 410, height: 420) : NSSize(width: 520, height: 440)
+        window.setContentSize(setup ? NSSize(width: 540, height: 520) : NSSize(width: 760, height: 620))
+        window.center()
     }
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -83,7 +109,8 @@ enum Page: String, CaseIterable {
     @objc private func show() {
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
-    @objc private func settings() { navigation.page = .settings; show() }
+    func openSettings() { navigation.page = .settings; show() }
+    @objc private func settings() { openSettings() }
     @objc private func sync() { model.syncNow() }
     @objc private func quit() { NSApp.terminate(nil) }
     func windowShouldClose(_ sender: NSWindow) -> Bool { sender.orderOut(nil); return false }
