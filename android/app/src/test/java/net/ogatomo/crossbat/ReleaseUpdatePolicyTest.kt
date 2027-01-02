@@ -81,7 +81,12 @@ class ReleaseUpdatePolicyTest {
         }
     }
     @Test fun savedFileDigestMustMatchEvenWhenSizeIsUnchanged() {
-        val file=java.io.File.createTempFile("crossbat-test-", ".apk")
+        val attributes=if(java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"))
+            arrayOf(java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")))
+        else emptyArray()
+        val dir=java.nio.file.Files.createTempDirectory("crossbat-test-",*attributes)
+        val file=dir.resolve("synthetic.apk").toFile()
         try {
             val first=byteArrayOf(1,2,3)
             val digest=java.security.MessageDigest.getInstance("SHA-256").digest(first).joinToString(""){"%02x".format(it.toInt() and 255)}
@@ -91,7 +96,10 @@ class ReleaseUpdatePolicyTest {
             assertFalse(ReleaseUpdatePolicy.fileDigestMatches(file,3,digest))
             assertFalse(ReleaseUpdatePolicy.fileDigestMatches(file,4,digest))
             assertFalse(ReleaseUpdatePolicy.fileDigestMatches(file,0,digest))
-        } finally { file.delete() }
+        } finally {
+            try { java.nio.file.Files.deleteIfExists(file.toPath()) }
+            finally { java.nio.file.Files.deleteIfExists(dir) }
+        }
     }
     @Test fun installerMustBeUniqueEnabledExportedSystemActivity() {
         val candidate=ReleaseUpdatePolicy.InstallerCandidate("oem.installer","Install",android.content.pm.ApplicationInfo.FLAG_SYSTEM,true)
@@ -104,5 +112,43 @@ class ReleaseUpdatePolicyTest {
         assertNull(ReleaseUpdatePolicy.uniqueSystemInstaller(listOf(candidate.copy(available=false))))
         assertNull(ReleaseUpdatePolicy.uniqueSystemInstaller(listOf(candidate,candidate.copy(className="Other"))))
         assertNull(ReleaseUpdatePolicy.uniqueSystemInstaller(emptyList()))
+    }
+    @Test fun callbackMustMatchSessionNonceAndPackage(){
+        val nonce="random-session-identifier"
+        val pkg="net.ogatomo.crossbat"
+        assertTrue(UpdateInstallPolicy.callbackMatches(123,nonce,123,"123",nonce,pkg,pkg))
+        assertTrue(UpdateInstallPolicy.callbackMatches(123,nonce,123,"123",nonce,null,pkg))
+        assertFalse(UpdateInstallPolicy.callbackMatches(123,nonce,124,"123",nonce,pkg,pkg))
+        assertFalse(UpdateInstallPolicy.callbackMatches(123,nonce,123,"124",nonce,pkg,pkg))
+        assertFalse(UpdateInstallPolicy.callbackMatches(123,nonce,123,"123","wrong",pkg,pkg))
+        assertFalse(UpdateInstallPolicy.callbackMatches(123,nonce,123,"123",nonce,"other.app",pkg))
+        assertFalse(UpdateInstallPolicy.callbackMatches(-1,nonce,-1,"-1",nonce,pkg,pkg))
+    }
+    @Test fun confirmationCanOnlyReferenceOwnSessionAndKnownAction(){
+        val action=UpdateInstallPolicy.confirmationAction(29)
+        assertTrue(UpdateInstallPolicy.confirmationMatches(29,42,42,action,"system.installer",null))
+        assertTrue(UpdateInstallPolicy.confirmationMatches(29,42,42,action,null,"system.installer"))
+        assertFalse(UpdateInstallPolicy.confirmationMatches(29,42,43,action,"system.installer",null))
+        assertFalse(UpdateInstallPolicy.confirmationMatches(29,42,42,"android.intent.action.VIEW","system.installer",null))
+        assertFalse(UpdateInstallPolicy.confirmationMatches(29,42,42,action,null,null))
+        assertFalse(UpdateInstallPolicy.confirmationMatches(29,42,42,action,"system.installer","other.app"))
+    }
+    @Test fun android9UsesPermissionsActionAndLaterVersionsUseInstallAction(){
+        val old="android.content.pm.action.CONFIRM_PERMISSIONS"
+        val modern="android.content.pm.action.CONFIRM_INSTALL"
+        assertTrue(UpdateInstallPolicy.confirmationMatches(28,42,42,old,"system.installer",null))
+        assertFalse(UpdateInstallPolicy.confirmationMatches(28,42,42,modern,"system.installer",null))
+        for(api in listOf(29,30,31,33,35,36,37)){
+            assertTrue(UpdateInstallPolicy.confirmationMatches(api,42,42,modern,"system.installer",null))
+            assertFalse(UpdateInstallPolicy.confirmationMatches(api,42,42,old,"system.installer",null))
+        }
+    }
+    @Test fun sessionReadbackMustMatchExactBytes(){
+        val valid=byteArrayOf(1,2,3)
+        val expected=java.security.MessageDigest.getInstance("SHA-256").digest(valid).joinToString(""){"%02x".format(it.toInt() and 255)}
+        assertTrue(ReleaseUpdatePolicy.streamDigestMatches(valid.inputStream(),3,expected))
+        assertFalse(ReleaseUpdatePolicy.streamDigestMatches(byteArrayOf(1,2,4).inputStream(),3,expected))
+        assertFalse(ReleaseUpdatePolicy.streamDigestMatches(byteArrayOf(1,2).inputStream(),3,expected))
+        assertFalse(ReleaseUpdatePolicy.streamDigestMatches(byteArrayOf(1,2,3,4).inputStream(),3,expected))
     }
 }

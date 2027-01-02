@@ -260,6 +260,36 @@ class MainActivity:ComponentActivity(){
                 var update by remember { mutableStateOf<ReleaseUpdatePolicy.Release?>(null) }
                 var updateBusy by remember { mutableStateOf(false) }
                 var updateText by remember { mutableStateOf("") }
+                val installerRevision by UpdateInstallCallbacks.revision.collectAsState()
+                val installerState=remember(installerRevision,uiResumed,updateBusy){
+                    runCatching{UpdateInstallCallbacks.status(applicationContext)}.getOrDefault(UpdateInstallState.FAILED)
+                }
+                val installActive=installerState in listOf(UpdateInstallState.WAITING,UpdateInstallState.READY,UpdateInstallState.OPENED)
+                fun openInstallerConfirmation(allowOpened:Boolean=false){
+                    try{
+                        val intent=UpdateInstallCallbacks.confirmationIntent(applicationContext,allowOpened)
+                            ?:throw java.io.IOException("Confirmation unavailable")
+                        startActivity(intent)
+                        updateText="Androidの確認画面でインストールを進めてください"
+                    }catch(e:Exception){
+                        val diag=UpdateDiagnostic.from(e,UpdatePhase.INSTALLER)
+                        android.util.Log.w("CrossBatUpdate",diag.log)
+                        updateText="確認画面を開けませんでした。もう一度開くか、更新を取り消してください。"
+                    }
+                }
+                LaunchedEffect(installerState,uiResumed,updateBusy){
+                    // The callback never launches UI. Only a resumed Activity may do so.
+                    if(!uiResumed||updateBusy)return@LaunchedEffect
+                    when(installerState){
+                        UpdateInstallState.READY->openInstallerConfirmation()
+                        UpdateInstallState.WAITING->updateText="Androidのインストール確認を待っています"
+                        UpdateInstallState.OPENED->updateText="Androidの確認画面でインストールを進めてください"
+                        UpdateInstallState.SUCCESS->updateText="更新が完了しました"
+                        UpdateInstallState.CANCELLED->updateText="更新を取り消しました"
+                        UpdateInstallState.FAILED->updateText="インストールに失敗しました。もう一度更新を確認してください。"
+                        else->Unit
+                    }
+                }
                 fun checkUpdate(manual:Boolean){
                     if(updateBusy)return
                     updateBusy=true
@@ -278,7 +308,7 @@ class MainActivity:ComponentActivity(){
                 }
                 fun installUpdate(){
                     val release=update?:return
-                    if(updateBusy)return
+                    if(updateBusy||installActive)return
                     if(!packageManager.canRequestPackageInstalls()){
                         try{
                             startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+packageName)))
@@ -289,9 +319,9 @@ class MainActivity:ComponentActivity(){
                     updateBusy=true;updateText="更新をダウンロードしています…"
                     scope.launch{
                         try{
-                            val job=coroutineContext[Job]; val installer=withContext(Dispatchers.IO){AppUpdates.prepareInstaller(applicationContext,release){job?.ensureActive()}}
-                            startActivity(installer)
-                            updateText="Androidの確認画面でインストールを進めてください"
+                            val job=coroutineContext[Job]
+                            withContext(Dispatchers.IO){AppUpdates.prepareInstaller(applicationContext,release){job?.ensureActive()}}
+                            updateText="Androidのインストール確認を待っています"
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){
                             val diag=UpdateDiagnostic.from(e,UpdatePhase.INSTALLER)
@@ -678,8 +708,18 @@ class MainActivity:ComponentActivity(){
                                     Text("バージョン " + BuildConfig.VERSION_NAME, style = type.bodyMedium, color = colors.onSurfaceVariant)
                                     update?.let { release ->
                                         Text("v" + release.version + " が利用できます", style = type.titleMedium)
-                                        Button({ installUpdate() }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !updateBusy) { Text("ダウンロードして更新") }
+                                        Button({ installUpdate() }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !updateBusy && !installActive) { Text("ダウンロードして更新") }
                                     }
+                                    if(installerState==UpdateInstallState.READY||installerState==UpdateInstallState.OPENED)
+                                        Button({openInstallerConfirmation(true)},Modifier.fillMaxWidth(),enabled=!updateBusy){Text("インストール確認画面を開く")}
+                                    if(installActive) OutlinedButton({
+                                        if(!updateBusy)scope.launch{
+                                            updateBusy=true
+                                            try{withContext(Dispatchers.IO){UpdateInstallCallbacks.cancel(applicationContext)}}
+                                            catch(e:Exception){ updateText="更新を取り消せませんでした" }
+                                            finally{updateBusy=false}
+                                        }
+                                    },Modifier.fillMaxWidth(),enabled=!updateBusy){Text("更新を取り消す")}
                                     if(updateBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                                     OutlinedButton({ checkUpdate(true) }, Modifier.fillMaxWidth(), enabled = !updateBusy) { Text("アプリの更新を確認") }
                                     if(updateText.isNotBlank()) Text(updateText, style = type.bodySmall, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })

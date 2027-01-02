@@ -1,11 +1,10 @@
 package net.ogatomo.crossbat
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import androidx.core.content.FileProvider
+import android.content.pm.PackageInstaller
+import android.os.Build
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.File
@@ -15,7 +14,6 @@ import java.net.URI
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
-import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.security.MessageDigest
 import java.util.concurrent.locks.ReentrantLock
@@ -48,20 +46,20 @@ internal object ReleaseUpdatePolicy {
     }
     fun fileDigestMatches(file: File, size: Long, expected: String): Boolean {
         if (!file.isFile || file.length() != size || size !in 1..MAX_APK) return false
-        val digest = MessageDigest.getInstance("SHA-256")
-        var count = 0L
-        file.inputStream().use { input ->
-            val buffer = ByteArray(32768)
-            while (true) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                count += n
-                if (count > size) return false
-                digest.update(buffer, 0, n)
-            }
+        return file.inputStream().use { streamDigestMatches(it,size,expected) } && file.length() == size
+    }
+    fun streamDigestMatches(input: java.io.InputStream, size: Long, expected: String): Boolean {
+        if(size !in 1..MAX_APK)return false
+        val digest=MessageDigest.getInstance("SHA-256")
+        val buffer=ByteArray(32768)
+        var count=0L
+        while(true){
+            val n=input.read(buffer); if(n<0)break
+            count+=n;if(count>size)return false
+            digest.update(buffer,0,n)
         }
-        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-        return count == size && file.length() == size && actual == expected
+        val actual=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+        return count==size && actual==expected
     }
     data class InstallerCandidate(val packageName: String, val className: String, val flags: Int, val available: Boolean)
     fun uniqueSystemInstaller(candidates: List<InstallerCandidate>): InstallerCandidate? =
@@ -217,34 +215,75 @@ internal object AppUpdates {
             next.versionName!=release.version||!trusted(installed)||!trusted(next))
             throw UpdateFailure(UpdatePhase.IDENTITY, IOException("アプリの署名またはバージョンが一致しません"))
     }
-    // No entry point accepts arbitrary files: verification and URI grant preparation are locked.
-    fun prepareInstaller(ctx:Context,release:ReleaseUpdatePolicy.Release,checkCancelled:()->Unit={}):Intent{
-        if(!downloadLock.tryLock())throw UpdateFailure(UpdatePhase.LOCK, IOException("更新を取得中です"))
-        val dir=File(ctx.cacheDir,"updates")
-        var temporary: File? = null
-        var promoted: File? = null
-        var handedOff = false
+    // This type stays private to the update module. Only a file which passed the fixed
+    // package/version/certificate and digest checks may cross into the OS session.
+    private class VerifiedApk(val file:File,val size:Long,val sha256:String,val code:Long)
+
+    private fun commitVerified(ctx:Context,verified:VerifiedApk,checkCancelled:()->Unit) {
+        val installer=ctx.packageManager.packageInstaller
+        val params=PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply{
+            setAppPackageName(ctx.packageName)
+            setSize(verified.size)
+            if(Build.VERSION.SDK_INT>=31)setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+        }
+        val sessionId=installer.createSession(params)
+        var accepted=false
+        try{
+            installer.openSession(sessionId).use { session ->
+                // The session owns its own copy. No FileProvider URI or cross-app file grant.
+                session.openWrite("base.apk",0,verified.size).use { output ->
+                    verified.file.inputStream().use { input ->
+                        val buf=ByteArray(32768)
+                        var count=0L
+                        while(true){
+                            checkCancelled()
+                            val n=input.read(buf);if(n<0)break
+                            count+=n;if(count>verified.size)throw IOException("Verified APK changed")
+                            output.write(buf,0,n)
+                        }
+                        if(count!=verified.size)throw IOException("Verified APK changed")
+                    }
+                    session.fsync(output)
+                }
+                // Check the bytes actually handed to PackageInstaller, not just the source.
+                if(!session.openRead("base.apk").use { ReleaseUpdatePolicy.streamDigestMatches(it,verified.size,verified.sha256) })
+                    throw IOException("Session APK digest mismatch")
+                checkCancelled()
+                val callback=UpdateInstallCallbacks.register(ctx,sessionId,verified.code)
+                session.commit(callback.intentSender)
+                accepted=true
+            }
+        }finally{
+            if(!accepted){
+                runCatching{installer.abandonSession(sessionId)}
+                UpdateInstallCallbacks.fail(ctx,sessionId)
+            }
+        }
+    }
+
+    fun prepareInstaller(ctx:Context,release:ReleaseUpdatePolicy.Release,checkCancelled:()->Unit={}){
+        if(!downloadLock.tryLock())throw UpdateFailure(UpdatePhase.LOCK, IOException("Update busy"))
+        var temporary: File?=null
         var phase=UpdatePhase.STORAGE
         try{
             if(!ReleaseUpdatePolicy.validRelease(release,BuildConfig.VERSION_CODE.toLong()))
-                throw UpdateFailure(UpdatePhase.IDENTITY, IOException("Invalid release metadata"))
-            if(!dir.exists()&&!dir.mkdirs())throw IOException("保存先を作成できません")
-            if(!dir.isDirectory || dir.canonicalFile != File(ctx.cacheDir.canonicalFile,"updates"))
+                throw UpdateFailure(UpdatePhase.IDENTITY,IOException("Invalid release metadata"))
+            UpdateInstallCallbacks.requireNoActiveSession(ctx)
+            val dir=File(ctx.cacheDir,"private-updates")
+            if(!dir.exists()&&!dir.mkdirs())throw IOException("Cannot create private update directory")
+            if(!dir.isDirectory||dir.canonicalFile!=File(ctx.cacheDir.canonicalFile,"private-updates"))
                 throw IOException("Unexpected update directory")
-            // Keep recent grants available for the system installer; never overwrite existing URIs.
             val expiry=System.currentTimeMillis()-24*60*60*1000L
-            val generated=Regex("CrossBat-Android-[0-9]+-[0-9a-f-]{36}\\.apk")
-            val entries=dir.listFiles()?:throw IOException("Cannot enumerate update directory")
-            entries.filter { generated.matches(it.name) && it.lastModified() in 1 until expiry }.forEach { it.delete() }
-            if((dir.listFiles()?:throw IOException("Cannot enumerate update directory")).count { generated.matches(it.name) }>=4)
-                throw IOException("Too many pending installer files")
-            val candidate=File.createTempFile("crossbat-update-", ".apk", ctx.cacheDir)
+            val old=Regex("crossbat-update-[0-9]+\\.apk")
+            (dir.listFiles()?:throw IOException("Cannot enumerate update directory"))
+                .filter { old.matches(it.name) && it.lastModified() in 1 until expiry }.forEach { it.delete() }
+            val candidate=File.createTempFile("crossbat-update-", ".apk",dir)
             temporary=candidate
-            val apk=File(dir,"CrossBat-Android-${release.code}-${UUID.randomUUID()}.apk")
+            if(candidate.canonicalFile!=File(dir.canonicalFile,candidate.name))throw IOException("Unexpected APK path")
             checkCancelled()
             phase=UpdatePhase.CHECKSUM
             val checksum=stream(release.sums,true){limitedRead(it,release.sumSize)}
-            if(checksum.size.toLong()!=release.sumSize)throw IOException("チェックサムのサイズが一致しません")
+            if(checksum.size.toLong()!=release.sumSize)throw IOException("Checksum size mismatch")
             val expected=ReleaseUpdatePolicy.expectedHash(checksum.toString(Charsets.UTF_8))
             val digest=MessageDigest.getInstance("SHA-256")
             var count=0L
@@ -255,50 +294,30 @@ internal object AppUpdates {
                     while(true){
                         checkCancelled()
                         val n=input.read(buffer);if(n<0)break
-                        count+=n;if(count>release.size)throw IOException("APKサイズが一致しません")
+                        count+=n;if(count>release.size)throw IOException("APK size mismatch")
                         output.write(buffer,0,n);digest.update(buffer,0,n)
                     }
                 }
             }
             phase=UpdatePhase.INTEGRITY
-            if(count!=release.size||hex(digest.digest())!=expected)throw IOException("APKのハッシュが一致しません")
+            if(count!=release.size||hex(digest.digest())!=expected)throw IOException("APK digest mismatch")
             checkCancelled()
-            phase=UpdatePhase.ARCHIVE
-            verifyApk(ctx,candidate,release)
             phase=UpdatePhase.SAVE
-            if(apk.exists() || !candidate.setReadOnly() || !candidate.renameTo(apk))
-                throw IOException("Cannot save verified APK")
-            promoted=apk
-            if(apk.canonicalFile != File(dir.canonicalFile,apk.name))
-                throw IOException("Unexpected APK path")
+            if(!candidate.setReadOnly())throw IOException("Cannot protect verified APK")
             phase=UpdatePhase.INTEGRITY
-            if(!ReleaseUpdatePolicy.fileDigestMatches(apk,release.size,expected))
+            if(!ReleaseUpdatePolicy.fileDigestMatches(candidate,release.size,expected))
                 throw IOException("Saved APK digest mismatch")
             phase=UpdatePhase.ARCHIVE
-            verifyApk(ctx,apk,release)
+            verifyApk(ctx,candidate,release)
+            val verified=VerifiedApk(candidate,release.size,expected,release.code)
             checkCancelled()
             phase=UpdatePhase.INSTALLER
-            val intent=Intent(Intent.ACTION_VIEW).apply{
-                setDataAndType(FileProvider.getUriForFile(ctx,ctx.packageName+".updates",apk),"application/vnd.android.package-archive")
-            }
-            @Suppress("DEPRECATION")
-            val candidates=ctx.packageManager.queryIntentActivities(intent,PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY)
-                .mapNotNull { resolved -> resolved.activityInfo?.let {
-                    ReleaseUpdatePolicy.InstallerCandidate(it.packageName,it.name,it.applicationInfo.flags,
-                        it.exported && it.enabled && it.applicationInfo.enabled)
-                } }
-            val installer=ReleaseUpdatePolicy.uniqueSystemInstaller(candidates)
-                ?:throw IOException("No unique system package installer")
-            intent.component=ComponentName(installer.packageName,installer.className)
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            handedOff=true
-            return intent
+            commitVerified(ctx,verified,checkCancelled)
         }catch(e:CancellationException){throw e}
         catch(e:UpdateFailure){throw e}
         catch(e:Exception){throw UpdateFailure(phase,e)}
         finally{
             temporary?.delete()
-            if(!handedOff)promoted?.delete()
             downloadLock.unlock()
         }
     }

@@ -31,8 +31,8 @@ android {
         applicationId = "net.ogatomo.crossbat"
         minSdk = 28
         targetSdk = 37
-        versionCode = providers.gradleProperty("crossbat.releaseVersionCode").map(String::toInt).orElse(1003).get()
-        versionName = providers.gradleProperty("crossbat.releaseVersion").orElse("0.1.3").get()
+        versionCode = providers.gradleProperty("crossbat.releaseVersionCode").map(String::toInt).orElse(1005).get()
+        versionName = providers.gradleProperty("crossbat.releaseVersion").orElse("0.1.5").get()
         firebaseResources.forEach { (name, value) -> resValue("string", name, value) }
     }
     buildFeatures { compose = true; aidl = true; buildConfig = true; resValues = fcmEnabled }

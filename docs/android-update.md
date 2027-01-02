@@ -70,3 +70,19 @@ KYF42の実機上で、旧版のJava HTTP処理（15秒接続・30秒読み取�
 合成テストでは改ざんした配布メタデータ、同サイズのファイル差し替え、第三者・無効・複数インストーラ候補を拒否することを確認します。実端末への変更・公開・CodeQL アラートの dismiss は実施しません。新しいシステムインストーラ選択経路の OEM 実機互換性と CodeQL 再解析結果は未確認です。
 
 検証結果：FirebaseなしのOSS構成、公式FCM構成ともに単体テスト50件、Lint、Release APK生成に成功しました。`MATCH_SYSTEM_ONLY` はAPI 24で追加された公開APIであり、minSdk 28を満たします。Android 11以降のパッケージ可視性はAPK MIME型に限定したqueriesで対応します。参考：[PackageManager](https://developer.android.com/reference/android/content/pm/PackageManager#MATCH_SYSTEM_ONLY)、[パッケージ可視性のユースケース](https://developer.android.com/training/package-visibility/use-cases)、[Android 17 AOSP PackageInstaller manifest](https://android.googlesource.com/platform/frameworks/base/+/android17-release/packages/PackageInstaller/AndroidManifest.xml)。
+
+## CodeQL #8 / #9 追加対策（2027-01-02、未配布）
+
+#8 の公式クエリでは FileProvider.getUriForFile の戻り値そのものが ExternalApkSource に分類され、APK MIME 型を設定する Intent.setDataAndType 等への到達を検出します。入力ファイルがアプリ専用領域にあるか、固定署名・ハッシュ・バージョンで検証されているかを判定するバリアは定義されていません。前版の対策後に同じ警告が残った理由はこれで説明できます。現行ソースから外部の任意 APK を起動できる攻撃経路は確認されませんでしたが、URI を渡す方式自体を廃し Android の PackageInstaller.Session API へ移行することで、追加の信頼境界を減らしました。警告を除外・dismiss する設定は追加していません。
+
+- 配布元、サイズ、SHA-256、固定証明書、パッケージ名、版情報の検証を保持します。アプリ専用キャッシュの読み取り専用 APK がすべての検証を通過した場合のみ、プライベートな VerifiedApk 型に渡します。OS が所有する session に転送した実データも openRead で再度 SHA-256 とサイズを照合し、転送前後の一致が確認できなければ commit しません。FileProvider と APK MIME の暗黙 Intent は廃止します。
+- API 31 以降は USER_ACTION_REQUIRED を指定します。API 28–30 も既存の不明なアプリのインストール許可と OS の確認画面を利用します。API 28 では AOSP の CONFIRM_PERMISSIONS、API 29 以降は CONFIRM_INSTALL を使うことを実ソースで確認しました。OEM が異なる確認形式を返した時は失敗として扱います。
+- OS のコールバックにのみ使用する明示 PendingIntent は、受信専用の非公開 BroadcastReceiver に送ります。API 31 以降は OS がステータス extras を付けるため FLAG_MUTABLE が必要です（target 35 以降では immutable が拒否されます）。sessionId、ランダム UUID、自己パッケージ、OS の session 所有者が一致する場合のみ処理します。受け取った確認 Intent をそのまま転送せず、正しい action と sessionId、唯一の有効な公開システム Activity を検証してから、検証済み Component と自己 sessionId だけの明示 Intent を再構築します。確認画面の起動は前景 Activity に限定し、バックグラウンドの receiver から直接起動しません。
+- 進行中 session はアプリ専用設定へ記録し、Activity 再開時に確認画面を再表示できるようにしました。取消、失敗した session の abandon、重複作成の防止、転送完了後の一時ファイル削除を実装しています。OS 確認画面は利用者の承認を必要とし、サイレントインストールのための権限は追加していません。
+- #9 のテストは秘密や個人情報を使わず、固定の合成バイト列のみを書き込んでいました。それでも一時ファイルは Java NIO の createTempDirectory へ変更し、POSIX では所有者のみ rwx、Windows では NIO の安全な一時ディレクトリ作成を使用し、ファイルとディレクトリの両方を finally で削除します。
+
+この変更はローカル試験用で、Git・リリース・実機への反映は行っていません。実機の PackageInstaller callback、OEM 確認画面、取消／再試行、画面復帰、API 28 と KYF42(API 29) の互換性、および CodeQL の新規解析結果を公開前に確認してください。
+
+参考：[CodeQL APK installation help](https://codeql.github.com/codeql-query-help/java/java-android-arbitrary-apk-installation/)、[公式クエリ](https://github.com/github/codeql/blob/main/java/ql/lib/semmle/code/java/security/ArbitraryApkInstallationQuery.qll)、[公式ソース定義](https://github.com/github/codeql/blob/main/java/ql/lib/semmle/code/java/security/ArbitraryApkInstallation.qll)、[PackageInstaller.Session](https://developer.android.com/reference/android/content/pm/PackageInstaller.Session)、[SessionParams](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams)、[Android 9 AOSP](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r61/services/core/java/com/android/server/pm/PackageInstallerSession.java)、[Android 10 AOSP](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-10.0.0_r47/services/core/java/com/android/server/pm/PackageInstallerSession.java)。
+
+次回共通 v0.1.5（Android versionName 0.1.5／versionCode 1005）のローカル検証では、OSS構成と公式FCM構成がともに単体試験54件・Lint・Release APK生成に成功しました。実APKの UpdateInstallReceiver は exported=false、更新用 URI Provider は存在せず、OSS は Firebase なし、公式FCM は Messaging あり・Analytics なしです。ローカル署名検証では既存の単一証明書一致、APK署名v3、16KB alignment、パッケージ・版情報一致を確認しました。実機はADB未接続のため未検証、公開成果物とは別のローカル試験物です。#9の修正は [CodeQL公式の一時ファイル対策](https://codeql.github.com/codeql-query-help/java/java-local-temp-file-or-directory-information-disclosure/) に沿っています。

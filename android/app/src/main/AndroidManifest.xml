@@ -8,13 +8,14 @@
  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
  <queries>
-  <intent><action android:name="android.intent.action.VIEW"/><data android:mimeType="application/vnd.android.package-archive"/></intent>
+  <intent><action android:name="android.content.pm.action.CONFIRM_INSTALL"/></intent>
+  <intent><action android:name="android.content.pm.action.CONFIRM_PERMISSIONS"/></intent>
  </queries>
  <application android:label="CrossBat" android:icon="@drawable/icon" android:allowBackup="false" android:dataExtractionRules="@xml/backup" android:theme="@android:style/Theme.Material.Light.NoActionBar">
   <activity android:name=".MainActivity" android:exported="true">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
   </activity>
-  <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths"/></provider>
+  <receiver android:name=".UpdateInstallReceiver" android:exported="false"/>
   <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="${applicationId}.shizuku" android:exported="true" android:multiprocess="false" android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
  </application>
 </manifest>
