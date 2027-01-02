@@ -2,7 +2,7 @@
 
 ## GitHub の設定
 
-正式版の Release が公開された時だけ、`release.yml` が実行されます。プレリリースは対象外です。GitHub のリポジトリ設定で Actions を有効にしてください。公開後にアセットを追加する構成なので、公開済み Release の編集を禁止する Immutable releases が有効な場合は、この方式での配布はできません。Immutable releases を使う場合は、ドラフトまたはタグ作成時にビルドし、全アセットを添付してから公開する構成に変更してください。
+正式版の Release が公開された時、`release.yml`（Android・Windows）、`ios-shortcuts.yml`（iOS/iPadOS）が実行されます。プレリリースは対象外です。GitHub のリポジトリ設定で Actions を有効にしてください。公開後にアセットを追加する構成なので、公開済み Release の編集を禁止する Immutable releases が有効な場合は、この方式での配布はできません。Immutable releases を使う場合は、ドラフトまたはタグ作成時にビルドし、全アセットを添付してから公開する構成に変更してください。
 
 ### Android の署名
 
@@ -34,7 +34,7 @@ Windows の MSI / ZIP は Authenticode 署名を行っていません。ソー�
 1. 変更をレビューし、ソースを対象タグにまとめます。
 2. `v1.2.3` または `1.2.3` 形式でタグを作成します。各桁に余分な先頭の 0 は付けません。MSI の制限に合わせ、major と minor は 255 以下、Android の versionCode 用に patch は 999 以下、全体として 0.0.0 は不可です。
 3. そのタグで正式版 Release を公開します。
-4. Actions の `Release builds` が成功し、以下の4ファイルが Release に添付されたことを確認します。
+4. Actions の `Release builds`、`Build three iOS shortcuts` が成功し、以下の8ファイルが Release に添付されたことを確認します。
 
 | ファイル | 用途 |
 | --- | --- |
@@ -42,12 +42,16 @@ Windows の MSI / ZIP は Authenticode 署名を行っていません。ソー�
 | CrossBat-Windows-x64.msi | Windows x64 MSI（Authenticode 未署名） |
 | CrossBat-Windows-x64.zip | Windows x64 ポータブル版 |
 | SHA256SUMS | 上記3ファイルの SHA-256 チェックサム |
+| CrossBat.shortcut | iOS/iPadOS 通常版 |
+| CrossBat-Charging.shortcut | 充電開始 |
+| CrossBat-Discharging.shortcut | 充電終了 |
+| SHA256SUMS-ios | 上記3種類のショートカットの SHA-256 チェックサム |
 
 Android の versionName および Windows の配布バージョンはタグと同じ値です。Android の versionCode は major × 1,000,000 + minor × 1,000 + patch で求めます。正式版では前回値より大きいタグを選んでください。
 
 ## 配布確認
 
-Release の添付は Android・Windows の全ビルドに成功した場合だけ行います。SHA256SUMS は最後に添付します。添付されたファイルが完全かどうかを確認する際は4ファイルすべての存在とチェックサムを確認してください。
+Android・Windows の添付は両方のビルドに成功した場合だけ行います。iOS/iPadOS は独立した GHA で Cherri v3.0.1 + Shortcuty による3種類のビルド・署名・内容照合が成功した場合だけ添付します。各プラットフォームのチェックサムファイルは分離し、8ファイルすべての存在とチェックサムを確認してください。手動 iOS ワークフローは artifact のみ作成します。配布ページは有効な安定版の配布ファイルを検出して更新します。
 
 同名アセットの上書きは行いません。途中でアセット添付に失敗した場合は Release 上の状態を確認し、作成途中のアセットのみを管理者が整理してから再実行してください。Release そのものの削除や既存配布物の上書きは自動で行いません。
 

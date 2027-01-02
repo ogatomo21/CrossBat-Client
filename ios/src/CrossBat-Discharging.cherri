@@ -1,0 +1,42 @@
+#define name CrossBat-Discharging
+#include 'actions/web'
+#include 'actions/device'
+#define color red
+#define glyph battery
+
+#question webhook "CrossBatのWebhook URLを指定してください。(Web管理画面から取得可能です)" ""
+
+@webhookURL = text(webhook)
+const batteryLevel = getBatteryLevel()
+const deviceName = getDeviceDetail("Device Name")
+const deviceModel = getDeviceDetail("Device Model")
+const modelText = text("{deviceModel}")
+const osVersion = getDeviceDetail("System Version")
+
+if modelText contains "iPhone" {
+	@platform = "iphone"
+} else {
+	if modelText contains "iPad" {
+		@platform = "ipad"
+	} else {
+		@platform = "apple"
+	}
+}
+jsonRequest("{@webhookURL}", "POST", {
+	"deviceInfo": {
+		"model": "{deviceModel}",
+		"name": "{deviceName}",
+		"osVersion": "{osVersion}",
+		"platform": "{@platform}"
+	},
+	"fields": [
+		"level",
+		"status",
+		"plugged"
+	],
+	"level": batteryLevel,
+	"plugged": false,
+	"status": "discharging"
+}, {
+	"Content-Type": "application/json"
+})

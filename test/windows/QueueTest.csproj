@@ -9,6 +9,7 @@
     <Compile Include="../../windows/Updates.cs" Link="Updates.cs" />
     <Compile Include="../../windows/Api.cs" Link="Api.cs" />
     <Compile Include="../../windows/ReportQueue.cs" Link="ReportQueue.cs" />
+    <Compile Include="../../windows/BatteryAlerts.cs" Link="BatteryAlerts.cs" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
   </ItemGroup>
 </Project>

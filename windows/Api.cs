@@ -20,7 +20,7 @@ internal sealed class Api {
     internal Api(string? folder=null)=>dataFolder=folder??Folder;
     public void Save(){
         Directory.CreateDirectory(dataFolder);
-        if(Token==null){File.Delete(Session);File.Delete(ReportQueue.FilePath(dataFolder));return;}
+        if(Token==null){File.Delete(Session);File.Delete(ReportQueue.FilePath(dataFolder));File.Delete(BatteryAlerts.FilePath(dataFolder));return;}
         byte[] raw=Encoding.UTF8.GetBytes(Host+"\n"+Token+"\n"+Paused);
         File.WriteAllBytes(Session,ProtectedData.Protect(raw,null,DataProtectionScope.CurrentUser));
     }
@@ -34,6 +34,8 @@ internal sealed class Api {
             Directory.CreateDirectory(archive);
             var reports=ReportQueue.FilePath(dataFolder);
             if(File.Exists(reports))File.Move(reports,Path.Combine(archive,"reports.bin"));
+            var alerts=BatteryAlerts.FilePath(dataFolder);
+            if(File.Exists(alerts))File.Move(alerts,Path.Combine(archive,"notifications.bin"));
             File.Move(Session,Path.Combine(archive,"session.bin"));
             Host=Public;Token=null;Paused=false;return false;
         }
@@ -89,6 +91,7 @@ internal sealed class Api {
             Token=(await Call("auth/google",new {client="windows",code=query["code"],port,verifier}))["token"]!.GetValue<string>();
         }
         File.Delete(ReportQueue.FilePath(dataFolder));
+        File.Delete(BatteryAlerts.FilePath(dataFolder));
         Paused=false;Save();
     }
     static bool IsLocal(Uri u){

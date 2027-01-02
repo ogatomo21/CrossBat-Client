@@ -1,0 +1,106 @@
+name: Build three iOS shortcuts
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  sign:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft)
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate stable release tag
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$RELEASE_TAG" != "v0.0.0" && "$RELEASE_TAG" != "0.0.0" ]]
+      - name: Obtain pinned Cherri v3.0.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" == arm64 ]]; then
+            asset=cherri_darwin-arm64.zip
+            sha=6b371b15ec5112bc15cccb9c0c84348918e7c977c1524a3fd670f43fb1341a8e
+          else
+            asset=cherri_darwin-x86_64.zip
+            sha=6df180ff1f0145a68b11a1e145b76bab021cdb9b3d8bcb5cd76a66cd656fa138
+          fi
+          curl --fail --location --silent --show-error --retry 2 "https://github.com/electrikmilk/cherri/releases/download/v3.0.1/$asset" -o "$RUNNER_TEMP/cherri.zip"
+          echo "$sha  $RUNNER_TEMP/cherri.zip" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/cherri"
+          unzip -q "$RUNNER_TEMP/cherri.zip" -d "$RUNNER_TEMP/cherri"
+          cherri="$(find "$RUNNER_TEMP/cherri" -type f -name cherri | head -1)"
+          chmod +x "$cherri"
+          echo "CHERRI=$cherri" >> "$GITHUB_ENV"
+      - name: Compile and validate all three before signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist "$RUNNER_TEMP/unsigned"
+          for variant in CrossBat CrossBat-Charging CrossBat-Discharging; do
+            case "$variant" in
+              CrossBat) mode=normal;;
+              CrossBat-Charging) mode=charging;;
+              CrossBat-Discharging) mode=discharging;;
+            esac
+            "$CHERRI" "ios/src/$variant.cherri" --skip-sign
+            python3 ios/normalize.py "ios/src/${variant}_unsigned.shortcut" "$RUNNER_TEMP/unsigned/$variant.shortcut" "$mode"
+            plutil -lint "$RUNNER_TEMP/unsigned/$variant.shortcut"
+          done
+      - name: Sign using Cherri's documented Shortcuty client and verify contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          for variant in CrossBat CrossBat-Charging CrossBat-Discharging; do
+            case "$variant" in
+              CrossBat) mode=normal;;
+              CrossBat-Charging) mode=charging;;
+              CrossBat-Discharging) mode=discharging;;
+            esac
+            "$CHERRI" "ios/src/$variant.cherri" --signing-server=shortcuty --share=anyone --debug > "$RUNNER_TEMP/cherri-sign.log" 2>&1 || { tail -n 15 "$RUNNER_TEMP/cherri-sign.log"; exit 1; }
+            test -s "ios/src/$variant.shortcut"
+            test -s "ios/src/$variant.plist"
+            python3 ios/normalize.py "ios/src/$variant.plist" "$RUNNER_TEMP/normalized-check.shortcut" "$mode"
+            python3 ios/verify_signed.py "ios/src/$variant.plist" "ios/src/$variant.shortcut" "$RUNNER_TEMP/extracted.plist"
+            cp "ios/src/$variant.shortcut" "dist/$variant.shortcut"
+          done
+          (cd dist && shasum -a 256 *.shortcut > SHA256SUMS-ios)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: CrossBat-iOS-shortcuts
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: CrossBat-iOS-shortcuts
+          path: dist
+      - name: Verify and attach iOS release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS-ios
+          [[ "$RELEASE_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets | python3 -c 'import json,sys; r=json.load(sys.stdin); assert not r["isDraft"] and not r["isPrerelease"]; assert not ({"CrossBat.shortcut","CrossBat-Charging.shortcut","CrossBat-Discharging.shortcut","SHA256SUMS-ios"} & {a["name"] for a in r["assets"]}), "iOS release assets already exist"'
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -- CrossBat.shortcut CrossBat-Charging.shortcut CrossBat-Discharging.shortcut SHA256SUMS-ios

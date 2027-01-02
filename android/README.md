@@ -10,6 +10,7 @@ CrossBat は、Android 端末のバッテリー残量や充電状況を CrossBat
 - Wi-Fi・モバイルネットワークの電波強度の同期（Android API で取得できる範囲）
 - Google アカウントによるログイン
 - WorkManager を利用したバックグラウンド同期（15分周期を要求。実行時刻は OS の制御に依存します）
+- 公式 GitHub Releases からの更新確認・署名検証付きアップデート（[使い方](../docs/android-update.md)）
 - Android Keystore を使用したセッション情報・送信待ちデータの暗号化
 - Material 3 を採用した UI
 - Shizuku を使った詳細な電池統計の取得（対応プラン・権限が必要）

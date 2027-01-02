@@ -4,7 +4,7 @@ CrossBatのWindowsクライアントです。Windows PCのバッテリー状態�
 
 - 公式サービス: https://crossbat.ogatomo.net/
 - 対応OS: Windows 10 バージョン2004（ビルド19041）以降 / Windows 11（x64）
-- このソースのバージョン: 0.1.2
+- このソースのバージョン: 0.1.1
 
 ## 主な機能
 
@@ -48,10 +48,10 @@ dotnet publish windows/CrossBat.csproj -c Release -p:Platform=x64 -p:WindowsPack
 ### MSIインストーラー
 
 ```powershell
-pwsh -File installer/Build-Msi.ps1 -Version 0.1.2
+pwsh -File installer/Build-Msi.ps1 -Version 0.1.1
 ```
 
-初回はWiX Toolset 5.0.2をローカルに取得し、`dist/CrossBat-0.1.2-x64.msi` を作成します。MSIはユーザー単位でインストールされます。
+初回はWiX Toolset 5.0.2をローカルに取得し、`dist/CrossBat-0.1.1-x64.msi` を作成します。MSIはユーザー単位でインストールされます。
 
 この手順で作成するMSIはAuthenticode未署名です。公式配布用の秘密鍵・証明書は含まれません。インストーラーに同梱される `installer/update.pub` は公式更新マニフェストの署名を検証するための公開鍵です。公式更新の検証とAuthenticodeによるWindowsコード署名は別の仕組みです。独自改変版を配布する場合は、公式更新によって置き換わらないよう、独自の更新先と公開鍵を設定してください。
 

@@ -15,12 +15,20 @@ try {
     $stage=Join-Path $PWD "dist\msi-$Version-$([guid]::NewGuid().ToString('N'))"
     dotnet publish windows/CrossBat.csproj -c Release -p:Platform=x64 -p:WindowsPackageType=None "-p:Version=$Version" -o $stage
     if($LASTEXITCODE){throw 'Publish failed'}
+    # Keep MSI and ZIP self-contained, but reject accidental reintroduction of optional AI/ML/Widgets.
+    foreach ($relative in @('CrossBat.exe','CrossBat.dll','CrossBat.runtimeconfig.json','coreclr.dll','hostfxr.dll','hostpolicy.dll','Microsoft.ui.xaml.dll','Microsoft.WindowsAppRuntime.dll','DWriteCore.dll')) {
+        $required = Join-Path $stage $relative
+        if (!(Test-Path -LiteralPath $required -PathType Leaf) -or (Get-Item -LiteralPath $required).Length -le 0) { throw "Missing self-contained runtime file: $relative" }
+    }
+    foreach ($relative in @('DirectML.dll','onnxruntime.dll','Microsoft.Windows.Widgets.dll')) {
+        if (Test-Path -LiteralPath (Join-Path $stage $relative)) { throw "Unexpected optional runtime: $relative" }
+    }
     if ($PortableZipPath) {
         if (Test-Path -LiteralPath $PortableZipPath) { throw 'Portable ZIP already exists' }
         foreach ($relative in @('CrossBat.exe','CrossBat.dll','App.xbf','MainWindow.xbf','CrossBat.pri','Assets\Tray.ico','Assets\plex_regular.ttf','Assets\plex_semibold.ttf','Assets\IBM-Plex-OFL.txt','LICENSE')) {
             if (!(Test-Path -LiteralPath (Join-Path $stage $relative) -PathType Leaf)) { throw "Missing portable file: $relative" }
         }
-        [IO.Compression.ZipFile]::CreateFromDirectory($stage,$PortableZipPath,[IO.Compression.CompressionLevel]::Optimal,$false)
+        [IO.Compression.ZipFile]::CreateFromDirectory($stage,$PortableZipPath,[IO.Compression.CompressionLevel]::SmallestSize,$false)
     }
     Copy-Item installer/update.pub "$stage\CrossBat.update"
     $payload=Join-Path $stage 'Payload.wxs'

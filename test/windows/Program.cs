@@ -94,6 +94,93 @@ try {
     Check(new ReportQueue(archive,legacy.Host,legacy.Token!).Count==1);
     Directory.Delete(migration,true);
     Console.WriteLine("Legacy development connection isolated without upload");
+    var alertsDir=Path.Combine(root,"alerts");
+    var alertFile=BatteryAlerts.FilePath(alertsDir);
+    var start=new DateTimeOffset(now);
+    long cursor=start.ToUnixTimeMilliseconds();
+    BatteryAlerts Alerts()=>new(alertsDir,"https://example.test","session1");
+    JsonNode EventResponse(long after,params (string id,long created,int level,int threshold)[] values) {
+        var events=new JsonArray();
+        foreach(var v in values)events.Add(new JsonObject{
+            ["id"]=v.id,["device"]="phone",["deviceName"]="端末A",["level"]=v.level,
+            ["threshold"]=v.threshold,["created"]=v.created
+        });
+        return new JsonObject{["events"]=events,["nextAfter"]=values.Length==0?after:values[^1].created};
+    }
+    var alerts=Alerts();
+    int callCount=0,noticeCount=0;
+    Func<string,Task<JsonNode>> ShouldNotFetch=_=>throw new InvalidOperationException("Fetch not expected");
+    Check(!alerts.Enabled && await alerts.Poll(start,true,ShouldNotFetch,_=>false)==AlertPoll.NotDue);
+    alerts.SetEnabled(true);
+    Check(alerts.Enabled&&Alerts().Enabled&&alerts.After==0);
+    Check(await alerts.Poll(start.AddMinutes(-1),true,path=>{
+        Check(path=="automation-events?after=now&channel=windows&v=3");
+        return Task.FromResult(EventResponse(cursor));
+    },_=>{Check(false);return false;})==AlertPoll.NoEvents);
+    Check(Alerts().After==cursor);
+    Check(!new BatteryAlerts(alertsDir,"https://example.test","session2").Enabled);
+    var response=EventResponse(cursor,("evt-1",cursor+1,20,20),("evt-2",cursor+2,10,30));
+    Check(await alerts.Poll(start,true,path=>{
+        callCount++;
+        Check(path==$"automation-events?after={cursor}&channel=windows&v=3");
+        return Task.FromResult(response);
+    },batch=>{
+        noticeCount+=batch.Count;
+        Check(BatteryAlerts.Message(batch).Contains("20%")&&BatteryAlerts.Message(batch).Length<=255);
+        return true;
+    })==AlertPoll.Accepted);
+    Check(callCount==1&&noticeCount==2&&Alerts().After==cursor+2);
+    var stateCipher=File.ReadAllBytes(alertFile);
+    Check(!Encoding.UTF8.GetString(stateCipher).Contains("evt-1")&&!Encoding.UTF8.GetString(stateCipher).Contains("端末A"));
+    Check(await alerts.Poll(start.AddSeconds(30),true,ShouldNotFetch,_=>false)==AlertPoll.NotDue);
+    alerts=Alerts();
+    // A repeated ID from an unexpected replay must not produce another alert.
+    Check(await alerts.Poll(start.AddMinutes(1),true,_=>Task.FromResult(EventResponse(cursor+2,("evt-1",cursor+3,19,20))),
+        _=>{noticeCount++;return true;})==AlertPoll.NoEvents);
+    Check(noticeCount==2&&Alerts().After==cursor+3);
+    Check(await alerts.Poll(start.AddMinutes(2),true,_=>Task.FromResult(EventResponse(cursor+3,("bad",cursor+4,80,20))),
+        _=>{noticeCount++;return true;})==AlertPoll.NetworkError);
+    Check(alerts.After==cursor+3&&alerts.NextPoll==start.AddMinutes(4));
+    Check(await alerts.Poll(start.AddMinutes(3),true,ShouldNotFetch,_=>false)==AlertPoll.NotDue);
+    Check(await alerts.Poll(start.AddMinutes(4),true,_=>Task.FromResult(EventResponse(cursor+3,("evt-3",cursor+4,15,20))),
+        _=>false)==AlertPoll.TrayUnavailable);
+    Check(Alerts().After==cursor+3);
+    Check(await alerts.Poll(start.AddMinutes(8),true,_=>Task.FromResult(EventResponse(cursor+3,("evt-3",cursor+4,15,20))),
+        _=>true)==AlertPoll.Accepted);
+    Check(Alerts().After==cursor+4);
+    Check(await alerts.Poll(start.AddMinutes(9),false,ShouldNotFetch,_=>false)==AlertPoll.TrayUnavailable);
+    alerts.SetEnabled(false);
+    Check(!Alerts().Enabled&&await alerts.Poll(start.AddMinutes(11),true,ShouldNotFetch,_=>false)==AlertPoll.NotDue);
+    alerts.SetEnabled(true);
+    Check(Alerts().After==0);
+    Check(await alerts.Poll(start.AddMinutes(12),true,path=>{
+        Check(path=="automation-events?after=now&channel=windows&v=3");
+        return Task.FromResult(EventResponse(cursor+750000));
+    },_=>{Check(false);return false;})==AlertPoll.NoEvents);
+    Check(Alerts().After==cursor+750000);
+    // A delayed response after disabling notifications (even with a new opt-in)
+    // must not advance the new cursor or emit the previous event.
+    var late=new TaskCompletionSource<JsonNode>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var latePoll=alerts.Poll(start.AddMinutes(13),true,_=>late.Task,_=>{Check(false);return true;});
+    Check(await alerts.Poll(start.AddMinutes(14),true,ShouldNotFetch,_=>false)==AlertPoll.NotDue);
+    alerts.SetEnabled(false);
+    alerts.SetEnabled(true);
+    late.SetResult(EventResponse(cursor+750000,("late",cursor+750001,15,20)));
+    Check(await latePoll==AlertPoll.NotDue);
+    Check(Alerts().Enabled&&Alerts().After==0);
+    Check(await alerts.Poll(start.AddMinutes(15),true,_=>Task.FromResult(EventResponse(cursor+750010)),_=>false)==AlertPoll.NoEvents);
+    var sample=new JsonObject{["events"]=new JsonArray(new JsonObject{["id"]="test-uuid",["device"]="test",["deviceName"]="CrossBat",["level"]=null,["threshold"]=0,["kind"]="test",["created"]=cursor+750011}),["nextAfter"]=cursor+750011};
+    Check(await alerts.Poll(start.AddMinutes(16),true,_=>Task.FromResult<JsonNode>(sample),batch=>{
+        Check(BatteryAlerts.Message(batch).Contains("テスト通知")&&!BatteryAlerts.Message(batch).Contains("%"));return true;
+    })==AlertPoll.Accepted);
+    var dirtyName=new BatteryAlert("x","phone","端末A\u202E\n"+new string('A',100),20,20,cursor);
+    var grouped=BatteryAlerts.Message(new[]{dirtyName,dirtyName,dirtyName,dirtyName});
+    Check(!grouped.Contains('\u202E')&&grouped.Contains("ほか 1 件")&&grouped.Length<=255);
+    var alertApi=new Api(alertsDir){Token="session1",Host="https://example.test"};
+    alertApi.Save();alertApi.Token=null;alertApi.Save();
+    Check(!File.Exists(alertFile));
+    Directory.Delete(alertsDir);
+    Console.WriteLine("Windows low-battery alerts: opt-in, DPAPI identity, cursor, replay, validation, backoff, tray retry, logout passed");
     if(args.Length==1){
         var origin=new Uri(args[0]);
         Check(origin.IsLoopback && origin.Scheme=="http");

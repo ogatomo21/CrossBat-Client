@@ -21,7 +21,22 @@ internal sealed class Tray {
     [DllImport("user32")] static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("user32")] static extern int GetSystemMetricsForDpi(int index,uint dpi);
     [DllImport("user32")] static extern bool DestroyIcon(nint icon);
-    readonly nint appIcon;
+    [DllImport("user32",CharSet=CharSet.Unicode)] static extern nint FindWindow(string? className,string? title);
+    [DllImport("user32")] static extern nint CreatePopupMenu();
+    [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool AppendMenu(nint menu,uint flags,nuint id,string? text);
+    [DllImport("user32")] static extern uint TrackPopupMenuEx(nint menu,uint flags,int x,int y,nint owner,nint options);
+    [DllImport("user32")] static extern bool DestroyMenu(nint menu);
+    [DllImport("user32")] static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32")] static extern bool PostMessage(nint hwnd,uint msg,nuint wp,nint lp);
+    [DllImport("user32")] static extern bool GetCursorPos(out Point point);
+    [StructLayout(LayoutKind.Sequential)] struct Point {public int x,y;}
+    [StructLayout(LayoutKind.Sequential)] struct Rect {public int left,top,right,bottom;}
+    [StructLayout(LayoutKind.Sequential)] struct IconIdentifier {public int size;public nint hwnd;public uint id;public Guid guid;}
+    [DllImport("shell32")] static extern int Shell_NotifyIconGetRect(ref IconIdentifier id,out Rect rect);
+
+    nint appIcon;
+    bool version4,menuOpen,removed;
+    uint currentDpi;
     [DllImport("user32",CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
     delegate nint Proc(nint hwnd,uint msg,nuint wp,nint lp,nuint id,nuint data);
     [DllImport("comctl32")] static extern bool SetWindowSubclass(nint hwnd,Proc proc,nuint id,nuint data);
@@ -31,19 +46,85 @@ internal sealed class Tray {
     readonly uint restart=RegisterWindowMessage("TaskbarCreated");
     IconData icon;
     public bool Active {get;private set;}
-    public Tray(nint hwnd,Action show,Action power){
-        var dpi=GetDpiForWindow(hwnd);
-        appIcon=LoadImage(0,Path.Combine(AppContext.BaseDirectory,"Assets","Tray.ico"),1,GetSystemMetricsForDpi(49,dpi),GetSystemMetricsForDpi(50,dpi),0x10);
-        icon=new(){size=Marshal.SizeOf<IconData>(),hwnd=hwnd,id=1,flags=7,message=0x8001,tip="CrossBat",icon=appIcon>1?appIcon:LoadIcon(0,32512)};
+    public Tray(nint hwnd,Action show,Action power,Action settings,Action sync,Func<bool> canSync,Action quit){
+        icon=new(){size=Marshal.SizeOf<IconData>(),hwnd=hwnd,id=1,flags=7,message=0x8001,tip="CrossBat"};
+        LoadTrayIcon();
         callback=(h,m,w,l,_,_)=>{
-            if(m==icon.message && (l==0x202||l==0x205))show();
-            if(m==restart)Active=Shell_NotifyIcon(0,ref icon);
+            // Version 4 supports both mouse and keyboard notification-area activation.
+            if(m==icon.message){
+                var code=(uint)(version4?((long)l&0xffff):(long)l);
+                if((version4&&(code==0x400||code==0x401))||(!version4&&code==0x202))show();
+                else if((version4&&code==0x7b)||(!version4&&code==0x205)){
+                    Point pt;
+                    if(version4){
+                        pt=new(){x=unchecked((short)(w&0xffff)),y=unchecked((short)((w>>16)&0xffff))};
+                        if(pt.x==-1&&pt.y==-1)pt=MenuAnchor();
+                    }else pt=MenuAnchor();
+                    ShowMenu(pt,show,settings,sync,canSync,quit);
+                }
+                return 0;
+            }
+            if(m==restart){LoadTrayIcon();AddIcon();}
+            if(m==0x02e0||m==0x007e){UpdateIcon();}
             if(m==0x218 && (w==10||w==18))power();
             return DefSubclassProc(h,m,w,l);
         };
-        Active=SetWindowSubclass(hwnd,callback,1,0)&&Shell_NotifyIcon(0,ref icon);
+        if(SetWindowSubclass(hwnd,callback,1,0))AddIcon();
     }
-    public void Remove(){Shell_NotifyIcon(2,ref icon);RemoveWindowSubclass(icon.hwnd,callback,1);if(appIcon>1)DestroyIcon(appIcon);}
+    uint TrayDpi(){
+        var taskbar=FindWindow("Shell_TrayWnd",null);
+        var dpi=GetDpiForWindow(taskbar!=0?taskbar:icon.hwnd);
+        return dpi==0?96:dpi;
+    }
+    void LoadTrayIcon(){
+        currentDpi=TrayDpi();
+        var loaded=LoadImage(0,Path.Combine(AppContext.BaseDirectory,"Assets","Tray.ico"),1,
+            GetSystemMetricsForDpi(49,currentDpi),GetSystemMetricsForDpi(50,currentDpi),0x10);
+        var old=appIcon;
+        appIcon=loaded;
+        icon.icon=loaded!=0?loaded:LoadIcon(0,32512);
+        if(old!=0)DestroyIcon(old);
+    }
+    void AddIcon(){
+        Active=Shell_NotifyIcon(0,ref icon);
+        version4=false;
+        if(Active){var version=icon;version.timeout=4;version4=Shell_NotifyIcon(4,ref version);}
+    }
+    void UpdateIcon(){
+        if(TrayDpi()==currentDpi)return;
+        LoadTrayIcon();
+        if(Active){var data=icon;data.flags=2;Active=Shell_NotifyIcon(1,ref data);}
+    }
+    Point MenuAnchor(){
+        var id=new IconIdentifier{size=Marshal.SizeOf<IconIdentifier>(),hwnd=icon.hwnd,id=icon.id};
+        if(Shell_NotifyIconGetRect(ref id,out var rect)==0)return new(){x=rect.left,y=rect.bottom};
+        GetCursorPos(out var point);return point;
+    }
+    void ShowMenu(Point pt,Action show,Action settings,Action sync,Func<bool> canSync,Action quit){
+        if(removed||menuOpen)return;
+        var menu=CreatePopupMenu();
+        if(menu==0)return;
+        menuOpen=true;
+        try{
+            AppendMenu(menu,0,1,"CrossBat を開く");
+            AppendMenu(menu,canSync()?0u:3u,2,"今すぐ同期");
+            AppendMenu(menu,0,3,"設定");
+            AppendMenu(menu,0x800,0,null);
+            AppendMenu(menu,0,4,"終了（同期を停止）");
+            SetForegroundWindow(icon.hwnd);
+            // TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY. No taskbar window is created.
+            var choice=TrackPopupMenuEx(menu,0x0100|0x0002|0x0080,pt.x,pt.y,icon.hwnd,0);
+            PostMessage(icon.hwnd,0,0,0);
+            switch(choice){case 1:show();break;case 2:if(canSync())sync();break;case 3:settings();break;case 4:quit();break;}
+        }finally{DestroyMenu(menu);menuOpen=false;}
+    }
+    public bool NotifyBattery(string message){
+        if(!Active||string.IsNullOrWhiteSpace(message)||message.Length>255)return false;
+        var data=icon; // NIM_MODIFY / NIF_INFO; respect Windows quiet time and notification settings.
+        data.flags=0x10;data.title="CrossBat バッテリー残量通知";data.info=message;data.infoFlags=0x81;
+        return Shell_NotifyIcon(1,ref data);
+    }
+    public void Remove(){if(removed)return;removed=true;Active=false;Shell_NotifyIcon(2,ref icon);RemoveWindowSubclass(icon.hwnd,callback,1);if(appIcon!=0){DestroyIcon(appIcon);appIcon=0;}}
     public static Power? Read()=>GetSystemPowerStatus(out var p)&&(p.flag==255||(p.flag&128)==0)?p:null;
     static int? Signal(bool wifi){
         try {

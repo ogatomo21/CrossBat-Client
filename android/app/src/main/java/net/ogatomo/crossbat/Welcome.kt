@@ -30,6 +30,26 @@ fun Welcome(busy: Boolean, login: () -> Unit) {
     val colors = MaterialTheme.colorScheme
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer
+        ) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("いつでも、残量をひと目で。", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                Text("スマホやPCのバッテリーを、ひとつの画面で確認。", style = MaterialTheme.typography.bodyLarge)
+                Text("Googleでログインして、この端末の送信項目を選択します。", style = MaterialTheme.typography.bodyMedium)
+                Button(onClick = login, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp), enabled = !busy, shape = MaterialTheme.shapes.extraLarge) {
+                    if (busy) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("ログイン処理中")
+                    } else Text("Googleでログイン")
+                }
+            }
+        }
+        Text("CrossBatでできること", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             topics.forEachIndexed { i, title ->
                 SegmentedButton(
@@ -92,30 +112,7 @@ fun Welcome(busy: Boolean, login: () -> Unit) {
                 }
             )
         }
-        Text("利用開始の流れ", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
-        Text(
-            "Googleでログイン → 送信項目の選択 → 端末の登録",
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.onSurfaceVariant
-        )
-        Button(
-            onClick = login,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            enabled = !busy,
-            shape = MaterialTheme.shapes.extraLarge
-        ) {
-            if (busy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp).clearAndSetSemantics {},
-                    strokeWidth = 2.dp,
-                    color = colors.onSurfaceVariant
-                )
-                Spacer(Modifier.width(10.dp))
-                Text("ログイン処理中")
-            } else {
-                Text("Googleでログイン")
-            }
-        }
+
     }
 }
 

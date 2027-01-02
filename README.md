@@ -1,6 +1,6 @@
 # CrossBat Client
 
-CrossBat は、複数の端末のバッテリー残量・充電状況などをまとめて確認できるサービスです。このリポジトリでは Android と Windows のクライアントを公開しています。
+CrossBat は、複数の端末のバッテリー残量・充電状況などをまとめて確認できるサービスです。このリポジトリでは Android・Windows・iOS/iPadOS のクライアントを公開しています。
 
 公式サービス: [crossbat.ogatomo.net](https://crossbat.ogatomo.net/)
 
@@ -10,14 +10,16 @@ CrossBat は、複数の端末のバッテリー残量・充電状況などを�
 | --- | --- | --- |
 | Android | Android 9 以降 | [Android README](android/README.md) |
 | Windows | Windows 10 2004 以降 / Windows 11（x64） | [Windows README](windows/README.md) |
+| iOS / iPadOS | ショートカット App（iOS 15.8.8 で追加確認） | [iOS README](ios/README.md) |
 
-配布ファイルは [GitHub Releases](https://github.com/ogatomo21/CrossBat-Client/releases) を参照してください。Windows 版には MSI インストーラーとポータブル ZIP があります。
+配布ファイルは [GitHub Releases](https://github.com/ogatomo21/CrossBat-Client/releases) を参照してください。Windows 版には MSI インストーラーとポータブル ZIP、iOS/iPadOS 版には3種類の署名済みショートカットがあります。
 
 ## リポジトリ構成
 
 ```text
 android/       Android クライアント
 windows/       Windows クライアント
+ios/           Cherri 製ショートカット3種
 installer/     Windows インストーラーと配布ファイルの作成
 test/windows/  Windows の単体テスト
 design/        アイコンの原画像

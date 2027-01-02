@@ -2,7 +2,7 @@
   <Package Name="CrossBat" Manufacturer="Tomoya Ogawa" Version="$(Version)"
            UpgradeCode="CA7C8D11-EC89-4124-A0A6-44D1A70BCA63" Scope="perUser" InstallerVersion="500">
     <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of CrossBat is already installed."/>
-    <MediaTemplate EmbedCab="yes" CompressionLevel="medium"/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
     <Icon Id="CrossBat.ico" SourceFile="windows\Assets\CrossBat.ico"/>
     <Property Id="ARPPRODUCTICON" Value="CrossBat.ico"/>
     <StandardDirectory Id="LocalAppDataFolder">

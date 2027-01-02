@@ -1,5 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel;
 using System.Net;
@@ -12,18 +14,29 @@ public sealed partial class MainWindow : Window {
     readonly Tray tray;
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(30)};
     ReportQueue? pending;
+    BatteryAlerts? alerts;
     DateTime lastSample,lastRefresh;
     Tray.Power? previous;
     bool busy,quitting;
+    string? linkedDevice;
     public MainWindow(){
         InitializeComponent();
         try{_ = Package.Current.Id;}catch(InvalidOperationException){Startup.Visibility=Visibility.Collapsed;if(Updates.Installed)UpdatePanel.Visibility=Visibility.Visible;}
-        AppWindow.Resize(new(510,740));
+        AppWindow.Resize(new(545,690));
+        var appIcon=Path.Combine(AppContext.BaseDirectory,"Assets","CrossBat.ico");
+        if(File.Exists(appIcon))AppWindow.SetIcon(appIcon);
+        CurrentVersion.Text="バージョン "+typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+        ManualUpdatePanel.Visibility=UpdatePanel.Visibility==Visibility.Visible?Visibility.Collapsed:Visibility.Visible;
+        MainNavigation.SelectedItem=DevicesNav;
         SystemBackdrop=new MicaBackdrop();
         DeviceName.Text=Environment.MachineName;
         tray=new(WinRT.Interop.WindowNative.GetWindowHandle(this),
             ()=>DispatcherQueue.TryEnqueue(()=>{AppWindow.Show();Activate();Run(()=>Update(false));}),
-            ()=>DispatcherQueue.TryEnqueue(()=>Run(()=>Update(true))));
+            ()=>DispatcherQueue.TryEnqueue(()=>Run(()=>Update(true))),
+            ()=>DispatcherQueue.TryEnqueue(()=>{AppWindow.Show();Activate();MainNavigation.SelectedItem=SettingsNav;}),
+            ()=>DispatcherQueue.TryEnqueue(()=>{if(api.Token!=null&&!api.Paused)Run(()=>Update(true));}),
+            ()=>api.Token!=null&&!api.Paused&&!busy,
+            ()=>DispatcherQueue.TryEnqueue(()=>Quit(this,null!)));
         AppWindow.Closing+=(_,e)=>{if(!quitting&&tray.Active){e.Cancel=true;AppWindow.Hide();}};
         Closed+=(_,_)=>{timer.Stop();tray.Remove();};
         timer.Tick+=(_,_)=>{
@@ -36,15 +49,31 @@ public sealed partial class MainWindow : Window {
         timer.Start();
         Run(async()=>{if(!api.Load()){Message.Text="以前の開発用接続は終了しました。Googleでログインしてください。";return;}await Update(true);});
     }
+    void NavigationChanged(NavigationView sender,NavigationViewSelectionChangedEventArgs args){
+        if(DevicesPage==null||SettingsPage==null||UpdatesPage==null)return;
+        var tag=(args.SelectedItem as NavigationViewItem)?.Tag as string;
+        DevicesPage.Visibility=tag=="devices"?Visibility.Visible:Visibility.Collapsed;
+        SettingsPage.Visibility=tag=="settings"?Visibility.Visible:Visibility.Collapsed;
+        UpdatesPage.Visibility=tag=="updates"?Visibility.Visible:Visibility.Collapsed;
+        if(sender.IsPaneOpen)sender.IsPaneOpen=false;
+    }
+    void OpenDownload(object s,RoutedEventArgs e)=>Api.Browse(api.Host+"/download");
     void Reset(){
-        pending=null;api.Token=null;api.Save();
+        pending=null;alerts=null;api.Token=null;api.Save();
+        BatteryNotifications.IsOn=false;
+        BatteryNotificationsStatus.Text="Webのオートメーションで端末ごとに通知条件を設定できます。";
         Dashboard.Visibility=Visibility.Collapsed;LoginPanel.Visibility=Visibility.Visible;
+        AccountSettings.Visibility=SyncSettings.Visibility=Visibility.Collapsed;
+        linkedDevice=null;
+        MainNavigation.SelectedItem=DevicesNav;
         foreach(var box in Options.Children.OfType<CheckBox>())box.IsChecked=false;
-        Cards.Children.Clear();Email.Text="";previous=null;lastSample=default;
+        Cards.Children.Clear();Email.Text="";DeviceCount.Text="";EmptyDevices.Visibility=Visibility.Collapsed;previous=null;lastSample=default;
     }
     async void Run(Func<Task> work){
         if(busy)return;
-        busy=true;Sync.IsEnabled=false;LoginPanel.IsHitTestVisible=false;
+        busy=true;
+        BusyIndicator.IsActive=true;BusyIndicator.Visibility=Visibility.Visible;
+        Sync.IsEnabled=BatteryNotifications.IsEnabled=LoginButton.IsEnabled=RefreshButton.IsEnabled=LogoutButton.IsEnabled=EnrollButton.IsEnabled=EditSyncFieldsButton.IsEnabled=false;
         try{await work();}
         catch(HttpRequestException ex) when(ex.StatusCode==HttpStatusCode.Unauthorized){Reset();Message.Text="もう一度ログインしてください。";}
         catch(HttpRequestException ex) when(ex.StatusCode==HttpStatusCode.Forbidden){Message.Text="アクセス権限を確認してください。";}
@@ -55,17 +84,26 @@ public sealed partial class MainWindow : Window {
         catch(IOException){Message.Text="端末内のデータを読み書きできませんでした。";}
         catch(ArgumentException ex){Message.Text=ex.Message;}
         catch(Exception){Message.Text="操作を完了できませんでした。もう一度お試しください。";}
-        finally{busy=false;Sync.IsEnabled=true;LoginPanel.IsHitTestVisible=true;}
+        finally{
+            busy=false;BusyIndicator.IsActive=false;BusyIndicator.Visibility=Visibility.Collapsed;
+            Sync.IsEnabled=BatteryNotifications.IsEnabled=LoginButton.IsEnabled=RefreshButton.IsEnabled=LogoutButton.IsEnabled=EnrollButton.IsEnabled=true;
+            EditSyncFieldsButton.IsEnabled=linkedDevice!=null;
+        }
     }
     async Task Update(bool send){
         if(api.Token==null)return;
         if(pending==null){
             LoginPanel.Visibility=Visibility.Collapsed;
             Dashboard.Visibility=Visibility.Visible;
-            Register.Visibility=Sync.Visibility=Visibility.Collapsed;
+            AccountSettings.Visibility=Visibility.Visible;
+            if(string.IsNullOrEmpty(Email.Text))Email.Text="ログイン中";
+            Register.Visibility=SyncSettings.Visibility=Visibility.Collapsed;
             pending=new ReportQueue(Api.Folder,api.Host,api.Token);
+            alerts=new BatteryAlerts(Api.Folder,api.Host,api.Token);
+            BatteryNotifications.IsOn=alerts.Enabled;
+            BatteryNotificationsStatus.Text=alerts.StorageFailed?"通知設定を読み込めません。もう一度有効にしてください。":alerts.Enabled?"受信中（Windowsの通知設定に従います）":"Webのオートメーションで端末ごとに通知条件を設定できます。";
             if(pending.Fields!=null){
-                Sync.Visibility=Visibility.Visible;
+                SyncSettings.Visibility=Visibility.Visible;
                 Sync.IsOn=!api.Paused;
             }
         }
@@ -83,9 +121,11 @@ public sealed partial class MainWindow : Window {
         var me=await api.Call("me");
         Email.Text=me["email"]!.ToString();
         LoginPanel.Visibility=Visibility.Collapsed;Dashboard.Visibility=Visibility.Visible;
-        bool linked=me["device"]!=null;
+        AccountSettings.Visibility=Visibility.Visible;
+        linkedDevice=me["device"]?.ToString();
+        bool linked=linkedDevice!=null;
         Register.Visibility=!linked&&p!=null?Visibility.Visible:Visibility.Collapsed;
-        Sync.Visibility=linked?Visibility.Visible:Visibility.Collapsed;
+        SyncSettings.Visibility=linked?Visibility.Visible:Visibility.Collapsed;
         Sync.IsOn=!api.Paused;
         if(linked){
             var fields=me["fields"]!.AsArray().Select(v=>v!.ToString()).ToHashSet();
@@ -94,38 +134,106 @@ public sealed partial class MainWindow : Window {
             if(!api.Paused)await pending.Flush(row=>api.Call("reports",row));
         }else if(pending.Fields!=null)pending.Clear();
         var devices=(await api.Call("devices")).AsArray();
-        Cards.Children.Clear();
-        foreach(var node in devices){
-            var d=node!;
-            var level=d["level"]?.GetValue<int>();
-            var state=d["status"]?.ToString() switch{"charging"=>"充電中","discharging"=>"放電中","full"=>"満充電","not_charging"=>"充電停止中",_=>"状態不明"};
-            var stamp=d["measured"]==null?"受信待ち":DateTimeOffset.FromUnixTimeMilliseconds(d["measured"]!.GetValue<long>()).LocalDateTime.ToString("MM/dd HH:mm");
-            var panel=new StackPanel{Spacing=7};
-            panel.Children.Add(new TextBlock{Text=d["name"]+"    "+(level.HasValue?level+"%":"—"),FontSize=18,TextWrapping=TextWrapping.Wrap});
-            if(level.HasValue)panel.Children.Add(new ProgressBar{Value=level.Value,Maximum=100,HorizontalAlignment=HorizontalAlignment.Stretch});
-            panel.Children.Add(new TextBlock{Text=state+"  ·  "+stamp,Opacity=.75});
-            string id=d["id"]!.ToString();
-            if(id==me["device"]?.ToString()){
-                var edit=new Button{Content="送信項目を変更"};
-                edit.Click+=(_,_)=>Run(()=>EditFields(id));
-                panel.Children.Add(edit);
-            }
-            if(!linked&&p!=null&&d["kind"]!.ToString()=="windows"){
-                var button=new Button{Content="以前の送信設定で再接続"};
-                button.Click+=(_,_)=>Run(async()=>{await api.Call("devices/"+id+"/connect",new{});await Update(true);});
-                panel.Children.Add(button);
-            }
-            Cards.Children.Add(new Border{Child=panel,Padding=new Thickness(16),CornerRadius=new CornerRadius(12),Background=(Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]});
-        }
+        RenderDevices(devices,linkedDevice,p!=null);
         lastRefresh=DateTime.UtcNow;
+        await PollBatteryAlerts();
         Message.Text=(p==null?"バッテリー非搭載・閲覧専用　":!linked?"閲覧中　":"")+DateTime.Now.ToString("HH:mm")+" 更新"+(pending.Count>0?$"　未送信 {pending.Count} 件":"");
+    }
+    // Render data without concatenating the device name and the battery value.
+    // The declared field list determines which details may be shown.
+    void RenderDevices(JsonArray devices,string? own,bool canConnect){
+        Cards.Children.Clear();
+        DeviceCount.Text=$"{devices.Count} 台";
+        EmptyDevices.Visibility=devices.Count==0?Visibility.Visible:Visibility.Collapsed;
+        foreach(var node in devices){
+            if(node==null)continue;
+            var id=node["id"]!.ToString();
+            bool isOwn=id==own;
+            var fields=node["fields"]?.AsArray().Select(v=>v?.ToString()).ToHashSet();
+            bool showLevel=fields==null||fields.Contains("level");
+            bool showStatus=fields==null||fields.Contains("status");
+            int? level=showLevel?node["level"]?.GetValue<int>():null;
+            var kind=node["kind"]?.ToString();
+            var os=kind switch{
+                "windows"=>"Windows","android"=>"Android",
+                "webhook"=>node["deviceInfo"]?["platform"]?.ToString() switch{
+                    "iphone" or "ios"=>"iPhone","ipad" or "ipados"=>"iPad","apple"=>"Apple",_=>"Webhook"},
+                _=>"その他"};
+            var state=node["status"]?.ToString() switch{
+                "charging"=>"充電中","discharging"=>"放電中","full"=>"満充電","not_charging"=>"充電停止中",_=>"状態不明"};
+            var stamp=node["measured"]==null?"受信待ち":"最終受信 " + DateTimeOffset.FromUnixTimeMilliseconds(node["measured"]!.GetValue<long>()).LocalDateTime.ToString("MM/dd HH:mm");
+            var card=new StackPanel{Spacing=8};
+            var heading=new Grid{ColumnSpacing=12};
+            heading.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+            heading.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+            var names=new StackPanel{Spacing=3,VerticalAlignment=VerticalAlignment.Center};
+            var title=new TextBlock{Text=node["name"]?.ToString()??"端末",FontSize=17,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap};
+            AutomationProperties.SetHeadingLevel(title,AutomationHeadingLevel.Level2);
+            names.Children.Add(title);
+            names.Children.Add(new TextBlock{Text=os+(isOwn?"  ·  このPC":""),FontSize=12,Foreground=(Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],TextWrapping=TextWrapping.Wrap});
+            heading.Children.Add(names);
+            if(showLevel){
+                var value=new TextBlock{Text=level.HasValue?$"{level.Value}%":"—",FontSize=28,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center};
+                AutomationProperties.SetName(value,level.HasValue?$"バッテリー残量 {level.Value} パーセント":"バッテリー残量不明");
+                Grid.SetColumn(value,1);
+                heading.Children.Add(value);
+            }
+            card.Children.Add(heading);
+            if(level.HasValue){
+                var bar=new ProgressBar{Value=level.Value,Maximum=100,HorizontalAlignment=HorizontalAlignment.Stretch};
+                AutomationProperties.SetAccessibilityView(bar,AccessibilityView.Raw);
+                card.Children.Add(bar);
+            }
+            var detail=new StackPanel{Spacing=2};
+            if(showStatus)detail.Children.Add(new TextBlock{Text=state,TextWrapping=TextWrapping.Wrap});
+            detail.Children.Add(new TextBlock{Text=stamp,Foreground=(Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],FontSize=12,TextWrapping=TextWrapping.Wrap});
+            card.Children.Add(detail);
+            if(own==null&&canConnect&&kind=="windows"){
+                var button=new Button{Content="この端末に再接続",HorizontalAlignment=HorizontalAlignment.Left};
+                button.Click+=(_,_)=>Run(async()=>{await api.Call("devices/"+id+"/connect",new{});await Update(true);});
+                card.Children.Add(button);
+            }
+            Cards.Children.Add(new Border{Child=card,Padding=new Thickness(14),CornerRadius=new CornerRadius(8),BorderThickness=new Thickness(1),BorderBrush=(Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],Background=(Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]});
+        }
+    }
+    void EditSyncFields(object s,RoutedEventArgs e){
+        if(linkedDevice is string id)Run(()=>EditFields(id));
+    }
+    async Task PollBatteryAlerts(){
+        if(alerts==null||!alerts.Enabled)return;
+        var result=await alerts.Poll(DateTimeOffset.UtcNow,tray.Active,p=>api.Call(p),events=>tray.NotifyBattery(BatteryAlerts.Message(events)));
+        switch(result){
+            case AlertPoll.NoEvents:
+            case AlertPoll.Accepted:
+                BatteryNotificationsStatus.Text="受信中（Windowsの通知設定に従います）";break;
+            case AlertPoll.TrayUnavailable:
+                BatteryNotificationsStatus.Text="Windowsの通知を利用できません。少し時間をおいて再試行します。";break;
+            case AlertPoll.NetworkError:
+                BatteryNotificationsStatus.Text="通知を取得できません。少し時間をおいて再試行します。";break;
+            case AlertPoll.StorageError:
+                BatteryNotifications.IsOn=false;
+                BatteryNotificationsStatus.Text="通知設定を保存できません。再度有効にしてください。";break;
+        }
+    }
+    void BatteryNotificationsChanged(object s,RoutedEventArgs e){
+        if(busy||api.Token==null||alerts==null)return;
+        Run(async()=>{
+            try{alerts.SetEnabled(BatteryNotifications.IsOn);}
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException){
+                BatteryNotifications.IsOn=false;
+                BatteryNotificationsStatus.Text="通知設定を保存できません。再度有効にしてください。";
+                return;
+            }
+            BatteryNotificationsStatus.Text=alerts.Enabled?"受信中（Windowsの通知設定に従います）":"Webのオートメーションで端末ごとに通知条件を設定できます。";
+            if(alerts.Enabled)await PollBatteryAlerts();
+        });
     }
     async Task EditFields(string id){
         var me=await api.Call("me");
         if(me["device"]?.ToString()!=id){await Update(false);return;}
         var enabled=me["fields"]!.AsArray().Select(v=>v!.ToString()).ToHashSet();
         var panel=new StackPanel();
-        var dialog=new ContentDialog{Title="送信項目を変更",Content=panel,XamlRoot=Cards.XamlRoot,PrimaryButtonText="保存",CloseButtonText="キャンセル"};
+        var dialog=new ContentDialog{Title="送信項目を変更",Content=panel,XamlRoot=MainNavigation.XamlRoot,PrimaryButtonText="保存",CloseButtonText="キャンセル"};
         string[] Selected()=>panel.Children.OfType<CheckBox>().Where(b=>b.IsChecked==true).Select(b=>b.Tag.ToString()!).ToArray();
         foreach(var option in Options.Children.OfType<CheckBox>()){
             var box=new CheckBox{Content=option.Content.ToString(),Tag=option.Tag,IsChecked=enabled.Contains(option.Tag.ToString()!)};
@@ -142,6 +250,7 @@ public sealed partial class MainWindow : Window {
     void Login(object s,RoutedEventArgs e)=>Run(async()=>{Message.Text="接続中…";await api.Login();await Update(true);});
     void Refresh(object s,RoutedEventArgs e)=>Run(()=>Update(true));
     void OpenWeb(object s,RoutedEventArgs e)=>Api.Browse(api.Host);
+    void OpenAutomationSettings(object s,RoutedEventArgs e)=>Api.Browse(api.Host+"/automations");
     void Enroll(object s,RoutedEventArgs e)=>Run(async()=>{var fields=Options.Children.OfType<CheckBox>().Where(box=>box.IsChecked==true).Select(box=>box.Tag.ToString()).ToArray();
         if(fields.Length==0)throw new ArgumentException("送信する項目を選んでください。");
         await api.Call("devices",new{name=DeviceName.Text.Trim(),fields});await Update(true);});

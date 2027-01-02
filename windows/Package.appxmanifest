@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap rescap desktop">
-<Identity Name="OgaTomo.CrossBat" Publisher="CN=Tomoya Ogawa" Version="0.1.2.0"/>
+<Identity Name="OgaTomo.CrossBat" Publisher="CN=Tomoya Ogawa" Version="0.1.1.0"/>
 <Properties><DisplayName>CrossBat</DisplayName><PublisherDisplayName>Tomoya Ogawa</PublisherDisplayName><Logo>Assets\Store.png</Logo></Properties>
 <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
 <Resources><Resource Language="ja-JP"/></Resources>
