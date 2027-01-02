@@ -35,7 +35,7 @@ internal const val STATS_PENDING = "stats_pending_v1"
 private val sessionLock = Any()
 private val keyLock = Any()
 
-private fun localKey(alias: String, create: Boolean): java.security.Key = synchronized(keyLock) {
+internal fun localKey(alias: String, create: Boolean): java.security.Key = synchronized(keyLock) {
     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     store.getKey(alias, null)?.let { return@synchronized it }
     if (!create) throw InvalidKeyException("Missing local key")

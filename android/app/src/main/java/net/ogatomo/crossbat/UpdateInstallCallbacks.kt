@@ -36,7 +36,7 @@ internal enum class UpdateInstallState { IDLE, WAITING, READY, OPENED, SUCCESS, 
 internal object UpdateInstallCallbacks {
     private val changes=MutableStateFlow(0L)
     val revision=changes.asStateFlow()
-    private fun prefs(ctx:Context)=ctx.getSharedPreferences("crossbat-update-session",Context.MODE_PRIVATE)
+    private fun record(ctx:Context)=UpdateSessionStore.read(ctx)
     private fun notifyChanged(){changes.value=changes.value+1}
     private fun owned(ctx:Context,id:Int):Boolean {
         if(id<0)return false
@@ -44,17 +44,16 @@ internal object UpdateInstallCallbacks {
         return info.installerPackageName==ctx.packageName && info.appPackageName==ctx.packageName
     }
     @Synchronized fun status(ctx:Context):UpdateInstallState {
-        val p=prefs(ctx)
-        val state=runCatching{UpdateInstallState.valueOf(p.getString("state","IDLE")?:"IDLE")}.getOrDefault(UpdateInstallState.IDLE)
-        if(state in listOf(UpdateInstallState.WAITING,UpdateInstallState.READY,UpdateInstallState.OPENED)){
-            if(BuildConfig.VERSION_CODE.toLong()>=p.getLong("version",Long.MAX_VALUE)){
+        val saved=record(ctx)
+        if(saved.active){
+            if(BuildConfig.VERSION_CODE.toLong()>=saved.version){
                 finish(ctx,UpdateInstallState.SUCCESS);return UpdateInstallState.SUCCESS
             }
-            if(!owned(ctx,p.getInt("session",-1))){
+            if(!owned(ctx,saved.id)){
                 finish(ctx,UpdateInstallState.FAILED);return UpdateInstallState.FAILED
             }
         }
-        return state
+        return saved.state
     }
 
     @Synchronized fun requireNoActiveSession(ctx:Context){
@@ -69,9 +68,7 @@ internal object UpdateInstallCallbacks {
 
     @Synchronized fun register(ctx:Context,id:Int,version:Long):PendingIntent {
         val nonce=UUID.randomUUID().toString()
-        if(!prefs(ctx).edit().clear().putInt("session",id).putString("nonce",nonce)
-                .putLong("version",version).putString("state",UpdateInstallState.WAITING.name).commit())
-            throw IOException("Cannot save installer session")
+        UpdateSessionStore.write(ctx,UpdateSessionRecord(UpdateInstallState.WAITING,id,nonce,version))
         val callback=Intent(ctx,UpdateInstallReceiver::class.java).apply{
             action=UpdateInstallPolicy.CALLBACK_ACTION
             data=Uri.Builder().scheme("crossbat-update").authority("status").appendPath(id.toString()).appendPath(nonce).build()
@@ -85,16 +82,16 @@ internal object UpdateInstallCallbacks {
     }
 
     private fun finish(ctx:Context,state:UpdateInstallState){
-        prefs(ctx).edit().clear().putString("state",state.name).commit()
+        UpdateSessionStore.write(ctx,UpdateSessionRecord(state))
         notifyChanged()
     }
 
     @Synchronized fun fail(ctx:Context,id:Int) {
-        if(prefs(ctx).getInt("session",-1)==id)finish(ctx,UpdateInstallState.FAILED)
+        if(record(ctx).id==id)finish(ctx,UpdateInstallState.FAILED)
     }
 
     @Synchronized fun cancel(ctx:Context){
-        val id=prefs(ctx).getInt("session",-1)
+        val id=record(ctx).id
         if(owned(ctx,id))ctx.packageManager.packageInstaller.abandonSession(id)
         finish(ctx,UpdateInstallState.CANCELLED)
     }
@@ -103,9 +100,9 @@ internal object UpdateInstallCallbacks {
         if(result.action!=UpdateInstallPolicy.CALLBACK_ACTION)return
         val uri=result.data?:return
         if(uri.scheme!="crossbat-update"||uri.authority!="status"||uri.pathSegments.size!=2)return
-        val p=prefs(ctx)
-        val id=p.getInt("session",-1)
-        val nonce=p.getString("nonce",null)?:return
+        val saved=record(ctx)
+        val id=saved.id
+        val nonce=saved.nonce?:return
         val receivedId=result.getIntExtra(PackageInstaller.EXTRA_SESSION_ID,-1)
         if(!UpdateInstallPolicy.callbackMatches(id,nonce,receivedId,uri.pathSegments[0],uri.pathSegments[1],
                 result.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME),ctx.packageName))return
@@ -129,8 +126,10 @@ internal object UpdateInstallCallbacks {
                 }
                 // Do not persist or forward the nested Intent. Only validated system component and
                 // our own session are recorded, then a fresh explicit Intent is constructed.
-                if(!p.edit().putString("componentPackage",trusted.packageName).putString("componentClass",trusted.className)
-                        .putString("state",UpdateInstallState.READY.name).commit()){
+                try{
+                    UpdateSessionStore.write(ctx,saved.copy(state=UpdateInstallState.READY,
+                        componentPackage=trusted.packageName,componentClass=trusted.className))
+                }catch(_:Exception){
                     runCatching{ctx.packageManager.packageInstaller.abandonSession(id)}
                     finish(ctx,UpdateInstallState.FAILED);return
                 }
@@ -158,11 +157,12 @@ internal object UpdateInstallCallbacks {
     @Synchronized fun confirmationIntent(ctx:Context,allowOpened:Boolean=false):Intent? {
         val state=status(ctx)
         if(state!=UpdateInstallState.READY && !(allowOpened && state==UpdateInstallState.OPENED))return null
-        val p=prefs(ctx);val id=p.getInt("session",-1)
-        val pkg=p.getString("componentPackage",null)?:return null
-        val cls=p.getString("componentClass",null)?:return null
+        val saved=record(ctx);val id=saved.id
+        val pkg=saved.componentPackage?:return null
+        val cls=saved.componentClass?:return null
+        if(!owned(ctx,id))return null
         val trusted=resolveConfirmation(ctx,pkg,cls)?:return null
-        if(!p.edit().putString("state",UpdateInstallState.OPENED.name).commit())return null
+        UpdateSessionStore.write(ctx,saved.copy(state=UpdateInstallState.OPENED))
         notifyChanged()
         return Intent(UpdateInstallPolicy.confirmationAction(Build.VERSION.SDK_INT)).setComponent(trusted)
             .putExtra(PackageInstaller.EXTRA_SESSION_ID,id)
