@@ -1,0 +1,142 @@
+name: CodeQL advanced
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '29 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-advanced-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }}${{ matrix.variant }})
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            runner: ubuntu-latest
+            build-mode: none
+            variant: ''
+          - language: javascript-typescript
+            runner: ubuntu-latest
+            build-mode: none
+            variant: ''
+          - language: python
+            runner: ubuntu-latest
+            build-mode: none
+            variant: ''
+          - language: csharp
+            runner: ubuntu-latest
+            build-mode: none
+            variant: ''
+          - language: swift
+            runner: macos-15-intel
+            build-mode: manual
+            variant: ''
+          - language: java-kotlin
+            runner: ubuntu-24.04
+            build-mode: manual
+            variant: '-oss'
+            fcm: 'false'
+          - language: java-kotlin
+            runner: ubuntu-24.04
+            build-mode: manual
+            variant: '-fcm'
+            fcm: 'true'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 23
+        if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '23'
+
+      - name: Install required Android SDK
+        if: matrix.language == 'java-kotlin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          ready() {
+            [[ -f "$sdk/platforms/android-37.1/android.jar" &&
+               -x "$sdk/build-tools/36.0.0/aapt" &&
+               -x "$sdk/build-tools/36.0.0/apksigner" &&
+               -x "$sdk/build-tools/36.0.0/zipalign" ]]
+          }
+          if ! ready; then
+            manager=""
+            shopt -s nullglob
+            for candidate in "$sdk/cmdline-tools/latest/bin/sdkmanager" "$sdk"/cmdline-tools/*/bin/sdkmanager; do
+              if [[ -x "$candidate" ]]; then manager="$candidate"; break; fi
+            done
+            if [[ -z "$manager" ]]; then manager="$(command -v sdkmanager || true)"; fi
+            [[ -n "$manager" ]] || { echo "sdkmanager not found" >&2; exit 1; }
+            "$manager" --sdk_root="$sdk" "platforms;android-37.1" "build-tools;36.0.0"
+          fi
+          ready
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      - name: Build Android source for analysis (no real Firebase config)
+        if: matrix.language == 'java-kotlin'
+        shell: bash
+        working-directory: android
+        env:
+          FCM_ENABLED: ${{ matrix.fcm }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          if [[ "$FCM_ENABLED" == true ]]; then
+            # Synthetic compiler resources only. No real project IDs, keys or service credentials.
+            config=$(mktemp "$RUNNER_TEMP/crossbat-codeql-fcm.XXXXXX")
+            trap 'rm -f "$config"' EXIT
+            cat > "$config" <<'JSON'
+          {"project_info":{"project_number":"000000000001","project_id":"crossbat-codeql-nonproduction"},"client":[{"client_info":{"mobilesdk_app_id":"1:000000000001:android:0000000000000000000000","android_client_info":{"package_name":"net.ogatomo.crossbat"}},"api_key":[{"current_key":"static-analysis-placeholder-not-a-key"}]}]}
+          JSON
+            export CROSSBAT_FIREBASE_CONFIG="$config"
+          else
+            unset CROSSBAT_FIREBASE_CONFIG
+          fi
+          # Separate matrix entries avoid two definitions of FcmTransport in one database.
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache --rerun-tasks \
+            -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false \
+            "-Pcrossbat.fcm=$FCM_ENABLED" :app:assembleDebug :app:testDebugUnitTest
+
+      - name: Build Swift source for analysis
+        if: matrix.language == 'swift'
+        shell: bash
+        working-directory: macos
+        run: |
+          set -euo pipefail
+          swift --version
+          swift test
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: /language:${{ matrix.language }}${{ matrix.variant }}
