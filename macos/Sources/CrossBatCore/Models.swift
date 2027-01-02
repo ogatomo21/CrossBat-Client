@@ -113,7 +113,7 @@ public struct Account: Codable {
     public let device: String?
     public let fields: [String]?
 }
-public struct Configuration: Codable { public let desktopClientId: String? }
+public struct Configuration: Codable { public let desktopClientId: String?; public let macosClientId: String? }
 public struct AuthChallenge: Codable { public let nonce: String }
 public struct AuthToken: Codable { public let token: String }
 public struct AlertEvent: Codable, Identifiable {

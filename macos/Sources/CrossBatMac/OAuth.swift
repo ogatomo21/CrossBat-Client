@@ -126,7 +126,7 @@ enum OAuth {
     static func login(api: API) async throws -> String {
         try Task.checkCancellation()
         let config: Configuration = try await api.get("config")
-        guard let id = config.desktopClientId, !id.isEmpty, id.utf8.count <= 512 else { throw CrossBatError.invalidLogin }
+        guard let id = config.macosClientId, !id.isEmpty, id.utf8.count <= 512 else { throw CrossBatError.invalidLogin }
         let nonce: AuthChallenge = try await api.post("auth/challenge", values: [:])
         guard !nonce.nonce.isEmpty, nonce.nonce.utf8.count <= 512 else { throw CrossBatError.invalidLogin }
         try Task.checkCancellation()
@@ -146,7 +146,7 @@ enum OAuth {
         }
         try Task.checkCancellation()
         do {
-            let response: AuthToken = try await api.post("auth/google", values: ["client":"macos","code":code,"port":Int(port),"verifier":verifier])
+            let response: AuthToken = try await api.post("auth/google/macos", values: ["code":code,"port":Int(port),"verifier":verifier,"nonce":nonce.nonce])
             try Task.checkCancellation()
             guard API.validToken(response.token) else { throw CrossBatError.invalidResponse }
             return response.token
