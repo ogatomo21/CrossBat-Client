@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../windows/SerializationContext.cs" Link="SerializationContext.cs" />
     <Compile Include="../../windows/Updates.cs" Link="Updates.cs" />
     <Compile Include="../../windows/Api.cs" Link="Api.cs" />
     <Compile Include="../../windows/ReportQueue.cs" Link="ReportQueue.cs" />

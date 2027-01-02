@@ -6,23 +6,42 @@ on:
 permissions:
   contents: read
 jobs:
-  sign:
+  version:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft)
+    runs-on: ubuntu-latest
+    outputs:
+      selected: ${{ steps.normalize.outputs.selected }}
+      version: ${{ steps.normalize.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event_name == 'release' && format('refs/tags/{0}', github.event.release.tag_name) || github.sha }}
+          persist-credentials: false
+      - id: normalize
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          MACOS_ENABLED: ${{ vars.MACOS_RELEASES_ENABLED }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            echo selected=true >> "$GITHUB_OUTPUT"
+          else
+            args=()
+            [[ "$MACOS_ENABLED" != true ]] || args+=(--macos-enabled)
+            python3 scripts/release_tag.py "$RELEASE_TAG" --channel ios --check-existing "${args[@]}"
+          fi
+  sign:
+    needs: version
+    if: needs.version.outputs.selected == 'true'
     runs-on: macos-15
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ github.event_name == 'release' && format('refs/tags/{0}', github.event.release.tag_name) || github.sha }}
           persist-credentials: false
-      - name: Validate stable release tag
-        if: github.event_name == 'release'
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          [[ "$RELEASE_TAG" != "v0.0.0" && "$RELEASE_TAG" != "0.0.0" ]]
       - name: Obtain pinned Cherri v3.0.1
         shell: bash
         run: |
@@ -101,6 +120,5 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum -c SHA256SUMS-ios
-          [[ "$RELEASE_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets | python3 -c 'import json,sys; r=json.load(sys.stdin); assert not r["isDraft"] and not r["isPrerelease"]; assert not ({"CrossBat.shortcut","CrossBat-Charging.shortcut","CrossBat-Discharging.shortcut","SHA256SUMS-ios"} & {a["name"] for a in r["assets"]}), "iOS release assets already exist"'
           gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -- CrossBat.shortcut CrossBat-Charging.shortcut CrossBat-Discharging.shortcut SHA256SUMS-ios

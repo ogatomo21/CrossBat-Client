@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -19,7 +20,7 @@ internal object ReleaseUpdatePolicy {
     const val MAX_APK = 128L * 1024 * 1024
     data class Release(val version: String,val code: Long,val apk: String,val size: Long,val sums: String,val sumSize: Long)
     fun code(tag: String):Long? {
-        val m=Regex("v?(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})").matchEntire(tag)?:return null
+        val m=Regex("v?(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})(a?)").matchEntire(tag)?:return null
         val (a,b,c)=m.destructured
         if(a.toInt()>255||b.toInt()>255)return null
         return (a.toLong()*1000000+b.toLong()*1000+c.toLong()).takeIf{it>0}
@@ -31,6 +32,12 @@ internal object ReleaseUpdatePolicy {
                 ?:throw IOException("不正なチェックサム")
         }.toList()
         return matches.singleOrNull()?.lowercase()?:throw IOException("チェックサムが見つかりません")
+    }
+    fun select(text:String,current:Long):Release? {
+        val releases=JSONArray(text)
+        return (0 until releases.length()).mapNotNull { i ->
+            try { parse(releases.getJSONObject(i).toString(),current) } catch (_:Exception) { null }
+        }.maxByOrNull { it.code }
     }
     fun validRedirect(value:String):Boolean=try{
         val u=URI(value)
@@ -53,16 +60,18 @@ internal object ReleaseUpdatePolicy {
             return url to size
         }
         val (apk,size)=find(APK,MAX_APK)
-        find("CrossBat-Windows-x64.msi",512L*1024*1024)
-        find("CrossBat-Windows-x64.zip",512L*1024*1024)
+        if (!tag.endsWith("a")) {
+            find("CrossBat-Windows-x64.msi",512L*1024*1024)
+            find("CrossBat-Windows-x64.zip",512L*1024*1024)
+        }
         val (sums,sumSize)=find(SUMS,16384)
-        return Release(tag.removePrefix("v"),code,apk,size,sums,sumSize)
+        return Release(tag.removePrefix("v").removeSuffix("a"),code,apk,size,sums,sumSize)
     }
 }
 
 internal object AppUpdates {
     private val downloadLock=ReentrantLock()
-    private const val API="https://api.github.com/repos/ogatomo21/CrossBat-Client/releases/latest"
+    private const val API="https://api.github.com/repos/ogatomo21/CrossBat-Client/releases?per_page=30&page="
     private const val CERT="1e5352c1310fc30e4c699ee279bdab3ddcba765e20ce14b0fe76b663c3aa37e7"
     private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
     private fun <T> stream(url:String,asset:Boolean,read:(java.io.InputStream)->T):T{
@@ -104,8 +113,14 @@ internal object AppUpdates {
     @Synchronized fun check(manual:Boolean):ReleaseUpdatePolicy.Release?{
         val now=android.os.SystemClock.elapsedRealtime()
         if(!manual && lastCheck>=0 && now-lastCheck<15*60*1000)return lastRelease
-        val release=ReleaseUpdatePolicy.parse(
-            stream(API,false){limitedRead(it,256*1024).toString(Charsets.UTF_8)},BuildConfig.VERSION_CODE.toLong())
+        // Bounded scan of 150 stable/preview releases, selecting the highest numeric Android version.
+        var release:ReleaseUpdatePolicy.Release?=null
+        for(page in 1..5) {
+            val body=stream(API+page,false){limitedRead(it,2*1024*1024).toString(Charsets.UTF_8)}
+            val candidate=ReleaseUpdatePolicy.select(body,BuildConfig.VERSION_CODE.toLong())
+            if(candidate!=null && (release==null || candidate.code>release.code))release=candidate
+            if(JSONArray(body).length()<30)break
+        }
         lastCheck=now;lastRelease=release
         return release
     }

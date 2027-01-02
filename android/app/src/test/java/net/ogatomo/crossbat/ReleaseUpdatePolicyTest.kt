@@ -2,16 +2,41 @@ package net.ogatomo.crossbat
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
+import org.json.JSONArray
 
 class ReleaseUpdatePolicyTest {
     @Test fun semverMatchesReleaseWorkflow(){
         assertEquals(1000L,ReleaseUpdatePolicy.code("v0.1.0"))
         assertEquals(1001L,ReleaseUpdatePolicy.code("v0.1.1"))
         assertEquals(1001L,ReleaseUpdatePolicy.code("0.1.1"))
+        assertEquals(1002L,ReleaseUpdatePolicy.code("v0.1.2a"))
         assertEquals(255255999L,ReleaseUpdatePolicy.code("v255.255.999"))
-        listOf("v0.0.0","v1.02.3","v256.1.1","v1.256.1","v1.2.1000","v0.1.1-beta","v1.1.1/evil").forEach{
+        listOf("v0.0.0","v0.1.3w","v0.1.2i","v0.1.0m","v0.1.2A","v1.02.3","v256.1.1","v1.256.1","v1.2.1000","v0.1.1-beta","v1.1.1/evil").forEach{
             assertNull(it,ReleaseUpdatePolicy.code(it))
         }
+    }
+    @Test fun selectHighestCompleteAndroidRelease(){
+        fun release(tag:String, vararg names:String, prerelease:Boolean=false):JSONObject =
+            JSONObject().put("tag_name",tag).put("draft",false).put("prerelease",prerelease)
+                .put("assets",JSONArray(names.map{ name -> JSONObject().put("name",name)
+                    .put("state","uploaded").put("size",100).put("browser_download_url",ReleaseUpdatePolicy.asset(tag,name)) }))
+        val apk=ReleaseUpdatePolicy.APK
+        val sums=ReleaseUpdatePolicy.SUMS
+        val releases=JSONArray(listOf(
+            release("v0.9.0w",apk,sums),
+            release("v0.8.0i",apk,sums),
+            release("v0.7.0a",apk,sums,prerelease=true),
+            release("v0.6.0a",apk),
+            release("v0.5.0",apk,sums), // incomplete all-platform release
+            release("v0.1.2a",apk,sums),
+            release("v0.1.1",apk,sums,"CrossBat-Windows-x64.msi","CrossBat-Windows-x64.zip")
+        )).toString()
+        val selected=ReleaseUpdatePolicy.select(releases,1000)
+        assertEquals("0.1.2",selected?.version)
+        assertEquals(1002L,selected?.code)
+        assertEquals(ReleaseUpdatePolicy.asset("v0.1.2a",apk),selected?.apk)
+        assertNull(ReleaseUpdatePolicy.select(releases,1002))
     }
     @Test fun exactChecksumOnly(){
         val hash="a".repeat(64)

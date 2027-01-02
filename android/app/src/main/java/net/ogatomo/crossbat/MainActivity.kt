@@ -621,6 +621,7 @@ class MainActivity:ComponentActivity(){
                                                 else updateAutomationSetting(api,false)
                                             },modifier=Modifier.semantics{contentDescription="低残量通知を受け取る"},enabled=!busy)
                                         }
+                                        if(FcmTransport.available)Text("公式版では通知を許可するとGoogleのプッシュ通知を利用できます。測定値・端末名はGoogleへ送らず、通知内容はCrossBatから取得します。",style=type.bodySmall,color=colors.onSurfaceVariant)
                                         if(!notificationPermission){
                                             Text("Androidの通知許可が必要です。",style=type.bodyMedium,color=colors.error)
                                             OutlinedButton({openNotificationSettings()},Modifier.fillMaxWidth()){Text("通知の設定を開く")}

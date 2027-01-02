@@ -19,7 +19,7 @@ try {
     var pin=Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo());
     byte[] msi=Encoding.UTF8.GetBytes("test package");
     var release=new Updates.Release("0.1.1","https://example.test/update.msi",Convert.ToHexString(SHA256.HashData(msi)),msi.Length);
-    var payload=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(release);
+    var payload=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(release, UpdateJson.Default.Release);
     var manifest=new Updates.Manifest(Convert.ToBase64String(payload),Convert.ToBase64String(signer.SignData(payload,HashAlgorithmName.SHA256)));
     Check(Updates.Verify(manifest,pin,new Version(0,1,0,0))==release);
     Check(Updates.Verify(manifest,pin,new Version(0,1,1,0))==null);
@@ -31,6 +31,20 @@ try {
     try{Updates.Verify(manifest with { Payload=Convert.ToBase64String(payload) },pin,new Version(0,1,0));Check(false);}
     catch(CryptographicException){}
     Console.WriteLine("Update signature, downgrade and package checks passed");
+    // Verify persisted V1 Pascal-case JSON produced by the existing non-AOT builds.
+    var oldQueueFile=Path.Combine(root,"reports.bin");
+    var legacyQueueFixture=Encoding.UTF8.GetBytes("{\"Device\":\"legacy\",\"Fields\":[\"level\"],\"Rows\":[{\"eventId\":\"legacy-event\",\"measuredAt\":\"2027-01-02T00:00:00Z\",\"level\":null}]}");
+    var oldEntropy=SHA256.HashData(Encoding.UTF8.GetBytes("CrossBat/reports/v1\nhttps://example.test\nsession1"));
+    File.WriteAllBytes(oldQueueFile,ProtectedData.Protect(legacyQueueFixture,oldEntropy,DataProtectionScope.CurrentUser));
+    var oldQueue=Load(); Check(oldQueue.Count==1&&oldQueue.Fields!.Contains("level"));
+    await oldQueue.Flush(row=>{Check(row.ContainsKey("level")&&row["level"]==null&&row["eventId"]!.GetValue<string>()=="legacy-event");return Task.CompletedTask;});
+    oldQueue.Clear();
+    var legacyAlertDir=Path.Combine(root,"legacy-alerts"); Directory.CreateDirectory(legacyAlertDir);
+    var oldAlertEntropy=SHA256.HashData(Encoding.UTF8.GetBytes("CrossBat/notifications/v1\nhttps://example.test\nsession1"));
+    File.WriteAllBytes(BatteryAlerts.FilePath(legacyAlertDir),ProtectedData.Protect(Encoding.UTF8.GetBytes("{\"Enabled\":true,\"After\":1234,\"Seen\":[\"legacy-id\"]}"),oldAlertEntropy,DataProtectionScope.CurrentUser));
+    var oldAlert=new BatteryAlerts(legacyAlertDir,"https://example.test","session1"); Check(oldAlert.Enabled&&oldAlert.After==1234);
+    File.Delete(BatteryAlerts.FilePath(legacyAlertDir)); Directory.Delete(legacyAlertDir);
+    Console.WriteLine("Legacy V1 Pascal-case DPAPI data and explicit null compatible");
     var queue=Load();
     queue.Configure("phone",["level","wifi","cell"]);
     queue.Enqueue(Sample(-1441));
@@ -101,7 +115,7 @@ try {
     BatteryAlerts Alerts()=>new(alertsDir,"https://example.test","session1");
     JsonNode EventResponse(long after,params (string id,long created,int level,int threshold)[] values) {
         var events=new JsonArray();
-        foreach(var v in values)events.Add(new JsonObject{
+        foreach(var v in values)events.Add((JsonNode)new JsonObject{
             ["id"]=v.id,["device"]="phone",["deviceName"]="端末A",["level"]=v.level,
             ["threshold"]=v.threshold,["created"]=v.created
         });
@@ -133,6 +147,7 @@ try {
     var stateCipher=File.ReadAllBytes(alertFile);
     Check(!Encoding.UTF8.GetString(stateCipher).Contains("evt-1")&&!Encoding.UTF8.GetString(stateCipher).Contains("端末A"));
     Check(await alerts.Poll(start.AddSeconds(30),true,ShouldNotFetch,_=>false)==AlertPoll.NotDue);
+    Check(await alerts.Poll(start.AddSeconds(31),true,_=>Task.FromResult(EventResponse(cursor+2)),_=>{Check(false);return false;},wake:true)==AlertPoll.NoEvents);
     alerts=Alerts();
     // A repeated ID from an unexpected replay must not produce another alert.
     Check(await alerts.Poll(start.AddMinutes(1),true,_=>Task.FromResult(EventResponse(cursor+2,("evt-1",cursor+3,19,20))),
@@ -195,7 +210,7 @@ try {
         login.Save();
         Directory.Delete(fresh);
         Console.WriteLine("First login and DPAPI session restore passed");
-        var device=(await api.Call("devices",new{name="Queue test",fields=new[]{"level","wifi","cell"}}))["id"]!.ToString();
+        var device=(await api.Call("devices",new JsonObject{["name"]="Queue test",["fields"]=new JsonArray("level","wifi","cell")}))["id"]!.ToString();
         ReportQueue Restart()=>new(root,api.Host,api.Token!);
         queue=Restart();
         queue.Configure(device,["level","wifi","cell"]);
@@ -209,7 +224,7 @@ try {
         }catch(HttpRequestException e) when(e.Message=="Simulated lost acknowledgement"){}
         queue=Restart();
         Check(queue.Count==2);
-        await api.Call("devices/"+device+"/fields",new{fields=new[]{"level","wifi"}});
+        await api.Call("devices/"+device+"/fields",new JsonObject{["fields"]=new JsonArray("level","wifi")});
         var fields=(await api.Call("me"))["fields"]!.AsArray().Select(x=>x!.ToString()).ToHashSet();
         queue.Configure(device,fields);
         await queue.Flush(row=>api.Call("reports",row));

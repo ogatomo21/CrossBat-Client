@@ -10,7 +10,7 @@ internal enum AlertPoll { NotDue, NoEvents, Accepted, TrayUnavailable, NetworkEr
 
 /// <summary>Local opt-in, account-bound cursor and dedupe; never stores device names or measurements.</summary>
 internal sealed class BatteryAlerts {
-    sealed record State(bool Enabled,long After,List<string> Seen);
+    internal sealed record State(bool Enabled,long After,List<string> Seen);
     const int MaxSeen=256;
     readonly string path;
     readonly byte[] entropy;
@@ -21,6 +21,8 @@ internal sealed class BatteryAlerts {
     int pollInFlight;
     public static string FilePath(string folder)=>Path.Combine(folder,"notifications.bin");
     public bool Enabled=>state.Enabled;
+    // Invalidate any awaited poll before account reset; do not write old session state.
+    public void Deactivate()=>state=new(false,0,[]);
     public bool StorageFailed=>storageFailed;
     internal long After=>state.After;
     internal DateTimeOffset NextPoll=>nextPoll;
@@ -33,7 +35,7 @@ internal sealed class BatteryAlerts {
             if(new FileInfo(path).Length>128*1024)throw new InvalidDataException();
             var clear=ProtectedData.Unprotect(File.ReadAllBytes(path),entropy,DataProtectionScope.CurrentUser);
             try {
-                var saved=JsonSerializer.Deserialize<State>(clear);
+                var saved=JsonSerializer.Deserialize(clear, PersistedJson.Default.BatteryAlertsState);
                 if(saved==null||saved.After<0||saved.Seen==null||saved.Seen.Count>MaxSeen||
                     saved.Seen.Any(id=>!ValidId(id)))throw new InvalidDataException();
                 state=saved;
@@ -44,7 +46,7 @@ internal sealed class BatteryAlerts {
     }
 
     void Commit(State next) {
-        var clear=JsonSerializer.SerializeToUtf8Bytes(next);
+        var clear=JsonSerializer.SerializeToUtf8Bytes(next, PersistedJson.Default.BatteryAlertsState);
         byte[] encrypted;
         try {encrypted=ProtectedData.Protect(clear,entropy,DataProtectionScope.CurrentUser);}
         finally {CryptographicOperations.ZeroMemory(clear);}
@@ -95,14 +97,14 @@ internal sealed class BatteryAlerts {
         failures=Math.Min(failures+1,5);nextPoll=now.AddMinutes(Math.Min(15,1<<failures));return result;
     }
     public async Task<AlertPoll> Poll(DateTimeOffset now,bool trayAvailable,
-        Func<string,Task<JsonNode>> fetch,Func<IReadOnlyList<BatteryAlert>,bool> notify) {
+        Func<string,Task<JsonNode>> fetch,Func<IReadOnlyList<BatteryAlert>,bool> notify,bool wake=false) {
         if(Interlocked.Exchange(ref pollInFlight,1)!=0)return AlertPoll.NotDue;
-        try{return await PollCore(now,trayAvailable,fetch,notify);}
+        try{return await PollCore(now,trayAvailable,fetch,notify,wake);}
         finally{Volatile.Write(ref pollInFlight,0);}
     }
     async Task<AlertPoll> PollCore(DateTimeOffset now,bool trayAvailable,
-        Func<string,Task<JsonNode>> fetch,Func<IReadOnlyList<BatteryAlert>,bool> notify) {
-        if(!Enabled||storageFailed||now<nextPoll)return AlertPoll.NotDue;
+        Func<string,Task<JsonNode>> fetch,Func<IReadOnlyList<BatteryAlert>,bool> notify,bool wake) {
+        if(!Enabled||storageFailed||(now<nextPoll&&(!wake||failures>0)))return AlertPoll.NotDue;
         var requested=state;
         if(!trayAvailable)return Backoff(now,AlertPoll.TrayUnavailable);
         nextPoll=now.AddMinutes(1);

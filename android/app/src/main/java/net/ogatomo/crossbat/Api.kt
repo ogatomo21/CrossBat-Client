@@ -82,6 +82,7 @@ class Api(private val ctx:Context, val host:String, private val token:String?=nu
         if(valid()){
             if(!prefs.edit().clear().commit())throw IOException("Logout write failed")
             AutomationNotifications.cancel(ctx)
+            runCatching{FcmTransport.schedule(ctx)}
         }
     }
 
@@ -197,7 +198,7 @@ class Api(private val ctx:Context, val host:String, private val token:String?=nu
         if(valid()&&prefs.contains(STATS_PENDING)&&!prefs.edit().remove(STATS_PENDING).commit())throw IOException("Pending stats write failed")
     }
 
-    fun request(path:String, data:JSONObject?=null,key:String?=null):String {
+    fun request(path:String, data:JSONObject?=null,key:String?=null,httpMethod:String?=null):String {
         if(token!=null&&!valid())throw IOException("Session changed")
         if(host!=PUBLIC){
             val uri=URI(host)
@@ -215,11 +216,12 @@ class Api(private val ctx:Context, val host:String, private val token:String?=nu
                 con.setRequestProperty("X-CrossBat-Key",key)
             }
             if(data!=null){
-                con.requestMethod="POST"
+                con.requestMethod=httpMethod?:"POST"
                 con.doOutput=true
                 con.setRequestProperty("Content-Type","application/json")
                 con.outputStream.use{it.write(data.toString().toByteArray())}
             }
+            if(data==null && httpMethod!=null)con.requestMethod=httpMethod
             if(con.responseCode !in 200..299)throw ApiError(con.responseCode)
             val result=con.inputStream.bufferedReader().use{it.readText()}
             if(token!=null&&!valid())throw IOException("Session changed")
@@ -298,6 +300,7 @@ class Api(private val ctx:Context, val host:String, private val token:String?=nu
         }
     }
     fun schedule(){
+        runCatching{FcmTransport.schedule(ctx)}
         val wm=WorkManager.getInstance(ctx)
         val enabled=prefs.getBoolean("sync",false)
         if(enabled)wm.enqueueUniquePeriodicWork("battery",ExistingPeriodicWorkPolicy.KEEP,
@@ -481,7 +484,10 @@ class SyncWork(ctx:Context,params:WorkerParameters):Worker(ctx,params){
             } finally {
                 // Fetch newly generated threshold events after ordinary uploads.
                 // Drain workers do not introduce an additional poll cadence.
-                if(!drain)api?.let{AutomationNotifications.poll(it){isStopped}}
+                if(!drain){
+                    api?.let{AutomationNotifications.poll(it){isStopped}}
+                    runCatching{FcmTransport.schedule(applicationContext)}
+                }
             }
             if(drain&&pending)Result.retry() else Result.success()
         } catch(e:ApiError) {

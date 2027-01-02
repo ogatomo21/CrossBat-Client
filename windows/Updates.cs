@@ -27,7 +27,7 @@ internal sealed class Updates {
         var bytes = Convert.FromBase64String(manifest.Payload);
         if(!key.VerifyData(bytes,Convert.FromBase64String(manifest.Signature),HashAlgorithmName.SHA256))
             throw new CryptographicException();
-        var item = JsonSerializer.Deserialize<Release>(bytes, JsonSerializerOptions.Web) ?? throw new InvalidDataException();
+        var item = JsonSerializer.Deserialize(bytes, UpdateJson.Default.Release) ?? throw new InvalidDataException();
         if(!Version.TryParse(item.Version,out var v) || v.Build<0 || v.Revision>=0 || v.ToString(3)!=item.Version ||
            !Uri.TryCreate(item.Url,UriKind.Absolute,out var uri) || uri.Scheme!="https" || uri.UserInfo.Length!=0 ||
            item.Size is <=0 or > 512*1024*1024 || Convert.FromHexString(item.Sha256).Length!=32)
@@ -42,7 +42,7 @@ internal sealed class Updates {
         using var feed = await Http.GetAsync(Feed);
         if(feed.StatusCode==HttpStatusCode.NotFound)return;
         feed.EnsureSuccessStatusCode();
-        var manifest = await feed.Content.ReadFromJsonAsync<Manifest>();
+        var manifest = await feed.Content.ReadFromJsonAsync(UpdateJson.Default.Manifest);
         if(manifest==null)return;
         var item = Verify(manifest,File.ReadAllText(Pin),Current);
         if(item==null)return;

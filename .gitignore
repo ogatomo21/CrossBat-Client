@@ -42,3 +42,8 @@ CrossBat.update
 *.pem
 *.key
 *.log
+
+# Optional official Firebase Android configuration (never commit)
+google-services.json
+firebase-google-services.json
+crossbat-firebase-config.json

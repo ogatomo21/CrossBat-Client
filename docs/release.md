@@ -32,9 +32,19 @@ Windows の MSI / ZIP は Authenticode 署名を行っていません。ソー�
 ## 新しい正式版を公開する
 
 1. 変更をレビューし、ソースを対象タグにまとめます。
-2. `v1.2.3` または `1.2.3` 形式でタグを作成します。各桁に余分な先頭の 0 は付けません。MSI の制限に合わせ、major と minor は 255 以下、Android の versionCode 用に patch は 999 以下、全体として 0.0.0 は不可です。
+2. タグは `vMAJOR.MINOR.PATCH` に必要に応じて対象OSの接尾辞を付けます。各桁の先頭ゼロは禁止、major/minorは255以下、patchは999以下、0.0.0は禁止です。
 3. そのタグで正式版 Release を公開します。
-4. Actions の `Release builds`、`Build three iOS shortcuts` が成功し、以下の8ファイルが Release に添付されたことを確認します。
+4. Actions で指定したOSのビルドとチェックサム生成が成功し、対象のアセットが添付されたことを確認します。
+
+| タグ例 | 対象 |
+| --- | --- |
+| `v0.1.3w` | Windowsのみ |
+| `v0.1.2a` | Androidのみ |
+| `v0.1.2i` | iOS/iPadOSのみ |
+| `v0.1.0m` | macOSのみ |
+| `v0.2.0` | 対応済み全OS |
+
+接尾辞は正式版の対象指定であり、プレリリースではありません。macOSは別のプレリリースとして対応予定で、v0.1.2の自動ビルド対象外です。
 
 | ファイル | 用途 |
 | --- | --- |
@@ -46,14 +56,23 @@ Windows の MSI / ZIP は Authenticode 署名を行っていません。ソー�
 | CrossBat-Charging.shortcut | 充電開始 |
 | CrossBat-Discharging.shortcut | 充電終了 |
 | SHA256SUMS-ios | 上記3種類のショートカットの SHA-256 チェックサム |
+| CrossBat-macOS-arm64.dmg | macOS Apple Silicon（標準） |
+| CrossBat-macOS-x86_64.dmg | macOS Intel（標準） |
+| CrossBat-macOS-arm64.zip | macOS Apple Silicon（予備） |
+| CrossBat-macOS-x86_64.zip | macOS Intel（予備） |
+| SHA256SUMS-macos | 上記4ファイルの SHA-256 チェックサム |
 
-Android の versionName および Windows の配布バージョンはタグと同じ値です。Android の versionCode は major × 1,000,000 + minor × 1,000 + patch で求めます。正式版では前回値より大きいタグを選んでください。
+Android の versionName と Windows の配布バージョンはタグの数値部分です（接尾辞を除外）。MSIXは末尾に .0 を追加します。Android の versionCode は major × 1,000,000 + minor × 1,000 + patch で求めます。正式版では前回値より大きいタグを選んでください。macOSの正式対応はサーバーの登録・認証・通知契約との整合性を確認したうえで公開してください。
 
 ## 配布確認
 
-Android・Windows の添付は両方のビルドに成功した場合だけ行います。iOS/iPadOS は独立した GHA で Cherri v3.0.1 + Shortcuty による3種類のビルド・署名・内容照合が成功した場合だけ添付します。各プラットフォームのチェックサムファイルは分離し、8ファイルすべての存在とチェックサムを確認してください。手動 iOS ワークフローは artifact のみ作成します。配布ページは有効な安定版の配布ファイルを検出して更新します。
+Android・Windows の同時リリースでは両方のビルドが成功した場合だけ添付します。対象OS単独の場合は対応アセットと共通 SHA256SUMS を添付します。iOS/iPadOS は独立した GHA で Cherri v3.0.1 + Shortcuty による3種類のビルド・署名・内容照合が成功した場合だけ添付します。今後のmacOSプレリリースは両アーキテクチャのネイティブビルドとテストが成功した場合だけ添付予定です。macOS はアドホック署名のみでDeveloper ID署名・公証は未対応です。各プラットフォームのチェックサムファイルは分離し、対象OSのファイルの存在とチェックサムを確認してください。手動 iOS ワークフローは artifact のみ作成します。配布ページは対象OSごとに完全な安定版を検出して更新します。
 
 同名アセットの上書きは行いません。途中でアセット添付に失敗した場合は Release 上の状態を確認し、作成途中のアセットのみを管理者が整理してから再実行してください。Release そのものの削除や既存配布物の上書きは自動で行いません。
 
 このCIには、サーバー側コードのデプロイや公式サイトの変更は含まれません。
 
+
+## v0.1.2（プッシュ通知版）の例外
+
+v0.1.2はAndroid・Windowsの正式版のみ。iOS/iPadOSはv0.1.1を維持し、macOSは別のプレリリースとします。Windowsは従来のJIT自己完結型MSI/ZIPのみ配布し、Microsoft Storeには公開しません。署名済みGitタグを作成し、先にドラフトReleaseを作成します。Release buildsを手動実行し、release_tagにv0.1.2を指定します。ドラフト内のAPK・MSI・ZIP・SHA256SUMSが完成し、SHA-256・APKの既存署名・内部バージョンを照合してから公開します。このタグは公開イベントによる重複ビルドを行いません。

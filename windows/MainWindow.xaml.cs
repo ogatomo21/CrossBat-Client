@@ -15,6 +15,8 @@ public sealed partial class MainWindow : Window {
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(30)};
     ReportQueue? pending;
     BatteryAlerts? alerts;
+    NotificationSocket? notificationSocket;
+    bool alertPolling, wakePending;
     DateTime lastSample,lastRefresh;
     Tray.Power? previous;
     bool busy,quitting;
@@ -38,7 +40,7 @@ public sealed partial class MainWindow : Window {
             ()=>api.Token!=null&&!api.Paused&&!busy,
             ()=>DispatcherQueue.TryEnqueue(()=>Quit(this,null!)));
         AppWindow.Closing+=(_,e)=>{if(!quitting&&tray.Active){e.Cancel=true;AppWindow.Hide();}};
-        Closed+=(_,_)=>{timer.Stop();tray.Remove();};
+        Closed+=(_,_)=>{StopNotificationSocket();timer.Stop();tray.Remove();};
         timer.Tick+=(_,_)=>{
             if(UpdatePanel.Visibility==Visibility.Visible && DateTime.UtcNow>=nextCheck && UpdateButton.IsEnabled && updates.ReadyVersion==null)CheckUpdate();
             var p=Tray.Read();
@@ -59,6 +61,8 @@ public sealed partial class MainWindow : Window {
     }
     void OpenDownload(object s,RoutedEventArgs e)=>Api.Browse(api.Host+"/download");
     void Reset(){
+        StopNotificationSocket();
+        alerts?.Deactivate();
         pending=null;alerts=null;api.Token=null;api.Save();
         BatteryNotifications.IsOn=false;
         BatteryNotificationsStatus.Text="Webのオートメーションで端末ごとに通知条件を設定できます。";
@@ -111,7 +115,7 @@ public sealed partial class MainWindow : Window {
         var p=Tray.Read();
         bool capture=send&&!api.Paused&&p.HasValue;
         void Record(){
-            var row=System.Text.Json.JsonSerializer.SerializeToNode(Tray.Sample(p!.Value,pending.Fields!))!.AsObject();
+            var row=Tray.Sample(p!.Value,pending.Fields!);
             pending.Enqueue(row);
             lastSample=DateTime.UtcNow;
             previous=p;
@@ -124,6 +128,7 @@ public sealed partial class MainWindow : Window {
         AccountSettings.Visibility=Visibility.Visible;
         linkedDevice=me["device"]?.ToString();
         bool linked=linkedDevice!=null;
+        RefreshNotificationSocket();
         Register.Visibility=!linked&&p!=null?Visibility.Visible:Visibility.Collapsed;
         SyncSettings.Visibility=linked?Visibility.Visible:Visibility.Collapsed;
         Sync.IsOn=!api.Paused;
@@ -190,7 +195,7 @@ public sealed partial class MainWindow : Window {
             card.Children.Add(detail);
             if(own==null&&canConnect&&kind=="windows"){
                 var button=new Button{Content="この端末に再接続",HorizontalAlignment=HorizontalAlignment.Left};
-                button.Click+=(_,_)=>Run(async()=>{await api.Call("devices/"+id+"/connect",new{});await Update(true);});
+                button.Click+=(_,_)=>Run(async()=>{await api.Call("devices/"+id+"/connect",new JsonObject());await Update(true);});
                 card.Children.Add(button);
             }
             Cards.Children.Add(new Border{Child=card,Padding=new Thickness(14),CornerRadius=new CornerRadius(8),BorderThickness=new Thickness(1),BorderBrush=(Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],Background=(Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]});
@@ -199,9 +204,22 @@ public sealed partial class MainWindow : Window {
     void EditSyncFields(object s,RoutedEventArgs e){
         if(linkedDevice is string id)Run(()=>EditFields(id));
     }
+    void StopNotificationSocket(){notificationSocket?.Dispose();notificationSocket=null;wakePending=false;}
+    void RefreshNotificationSocket(){
+        if(quitting||api.Token==null||api.Host!="https://crossbat.ogatomo.net"||linkedDevice==null||alerts?.Enabled!=true||alerts.StorageFailed||!tray.Active){StopNotificationSocket();return;}
+        if(notificationSocket!=null)return;
+        var current=alerts;
+        notificationSocket=new NotificationSocket(api.Token,()=>DispatcherQueue.TryEnqueue(()=>{if(ReferenceEquals(current,alerts)&&notificationSocket!=null){wakePending=true;_ = PollBatteryAlerts();}}));
+    }
     async Task PollBatteryAlerts(){
-        if(alerts==null||!alerts.Enabled)return;
-        var result=await alerts.Poll(DateTimeOffset.UtcNow,tray.Active,p=>api.Call(p),events=>tray.NotifyBattery(BatteryAlerts.Message(events)));
+        if(alerts==null||!alerts.Enabled||alertPolling)return;
+        var current=alerts;
+        alertPolling=true;
+        bool wake=wakePending;wakePending=false;
+        AlertPoll result;
+        try{result=await current.Poll(DateTimeOffset.UtcNow,tray.Active,p=>api.Call(p),events=>ReferenceEquals(current,alerts)&&tray.NotifyBattery(BatteryAlerts.Message(events)),wake);}
+        finally{alertPolling=false;if(wakePending)DispatcherQueue.TryEnqueue(()=>_ = PollBatteryAlerts());}
+        if(!ReferenceEquals(current,alerts))return;
         switch(result){
             case AlertPoll.NoEvents:
             case AlertPoll.Accepted:
@@ -211,6 +229,7 @@ public sealed partial class MainWindow : Window {
             case AlertPoll.NetworkError:
                 BatteryNotificationsStatus.Text="通知を取得できません。少し時間をおいて再試行します。";break;
             case AlertPoll.StorageError:
+                StopNotificationSocket();
                 BatteryNotifications.IsOn=false;
                 BatteryNotificationsStatus.Text="通知設定を保存できません。再度有効にしてください。";break;
         }
@@ -225,6 +244,7 @@ public sealed partial class MainWindow : Window {
                 return;
             }
             BatteryNotificationsStatus.Text=alerts.Enabled?"受信中（Windowsの通知設定に従います）":"Webのオートメーションで端末ごとに通知条件を設定できます。";
+            RefreshNotificationSocket();
             if(alerts.Enabled)await PollBatteryAlerts();
         });
     }
@@ -243,7 +263,7 @@ public sealed partial class MainWindow : Window {
         dialog.IsPrimaryButtonEnabled=Selected().Length>0;
         if(await dialog.ShowAsync()!=ContentDialogResult.Primary)return;
         var selected=Selected();
-        await api.Call("devices/"+id+"/fields",new{fields=selected});
+        await api.Call("devices/"+id+"/fields",new JsonObject{["fields"]=new JsonArray(selected.Select(x=>(JsonNode?)JsonValue.Create(x)).ToArray())});
         pending!.Configure(id,selected.ToHashSet());
         await Update(true);
     }
@@ -253,8 +273,8 @@ public sealed partial class MainWindow : Window {
     void OpenAutomationSettings(object s,RoutedEventArgs e)=>Api.Browse(api.Host+"/automations");
     void Enroll(object s,RoutedEventArgs e)=>Run(async()=>{var fields=Options.Children.OfType<CheckBox>().Where(box=>box.IsChecked==true).Select(box=>box.Tag.ToString()).ToArray();
         if(fields.Length==0)throw new ArgumentException("送信する項目を選んでください。");
-        await api.Call("devices",new{name=DeviceName.Text.Trim(),fields});await Update(true);});
-    void Logout(object s,RoutedEventArgs e)=>Run(async()=>{try{await api.Call("auth/logout",new{});Message.Text="ログアウトしました。";}finally{Reset();}});
+        await api.Call("devices",new JsonObject{["name"]=DeviceName.Text.Trim(),["fields"]=new JsonArray(fields.Select(x=>(JsonNode?)JsonValue.Create(x)).ToArray())});await Update(true);});
+    void Logout(object s,RoutedEventArgs e)=>Run(async()=>{try{await api.Call("auth/logout",new JsonObject());Message.Text="ログアウトしました。";}finally{Reset();}});
     void SyncChanged(object s,RoutedEventArgs e){
         if(busy||api.Token==null)return;
         api.Paused=!Sync.IsOn;api.Save();if(!api.Paused)Run(()=>Update(true));

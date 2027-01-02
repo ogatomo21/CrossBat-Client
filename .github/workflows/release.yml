@@ -3,52 +3,62 @@ name: Release builds
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing draft native release tag
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name }}
+  group: release-${{ github.event.release.tag_name || inputs.release_tag }}
   cancel-in-progress: false
 
 jobs:
   version:
-    if: ${{ github.event.release.prerelease == false }}
+    # Draft release metadata requires repository release access.
+    permissions:
+      contents: write
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && github.event.release.draft == false && github.event.release.tag_name != 'v0.1.2' && github.event.release.tag_name != '0.1.2') }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.normalize.outputs.version }}
       android_code: ${{ steps.normalize.outputs.android_code }}
+      android: ${{ steps.normalize.outputs.android }}
+      windows: ${{ steps.normalize.outputs.windows }}
+      commit: ${{ steps.normalize.outputs.commit }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.release_tag }}
+          persist-credentials: false
       - id: normalize
-        shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "タグには v1.2.3 または 1.2.3 形式を使用してください。" >&2
-            exit 1
+          set -euo pipefail
+          python3 scripts/release_tag.py "$RELEASE_TAG" --channel native --check-existing
+          commit=$(git rev-parse HEAD)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$commit" == "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            gh release view "$RELEASE_TAG" --json tagName,isDraft,isPrerelease | python3 -c 'import json,sys,os; r=json.load(sys.stdin); assert r["tagName"]==os.environ["RELEASE_TAG"] and r["isDraft"] and not r["isPrerelease"], "expected existing stable draft"'
           fi
-          major=${BASH_REMATCH[1]}
-          minor=${BASH_REMATCH[2]}
-          patch=${BASH_REMATCH[3]}
-          if (( ${#major} > 3 || ${#minor} > 3 || ${#patch} > 3 )); then
-            exit 1
-          fi
-          if (( major > 255 || minor > 255 || patch > 999 )); then
-            exit 1
-          fi
-          code=$((major * 1000000 + minor * 1000 + patch))
-          if (( code < 1 )); then exit 1; fi
-          echo "version=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
-          echo "android_code=$code" >> "$GITHUB_OUTPUT"
 
   android:
+    if: needs.version.outputs.android == 'true'
     needs: version
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: refs/tags/${{ github.event.release.tag_name }}
+          ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
       - uses: actions/setup-java@v5
         with:
@@ -87,14 +97,46 @@ jobs:
           fi
           ready || { echo "Android SDK の確認に失敗しました。" >&2; exit 1; }
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
-      - name: Build and test
+      - name: Build and test OSS Android (without Firebase)
         working-directory: android
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           VERSION_CODE: ${{ needs.version.outputs.android_code }}
         run: |
+          set -euo pipefail
           chmod +x gradlew
           ./gradlew --no-daemon :app:testDebugUnitTest :app:lintRelease :app:assembleRelease "-Pcrossbat.releaseVersion=$RELEASE_VERSION" "-Pcrossbat.releaseVersionCode=$VERSION_CODE"
+          ./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/crossbat-oss-deps.txt"
+          if grep -q 'com.google.firebase:firebase-messaging' "$RUNNER_TEMP/crossbat-oss-deps.txt"; then
+            echo "Unexpected Firebase Messaging in OSS build" >&2; exit 1
+          fi
+          manifest=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump xmltree app/build/outputs/apk/release/app-release-unsigned.apk AndroidManifest.xml)
+          if grep -q 'CrossBatMessagingService\|FirebaseInitProvider' <<< "$manifest"; then
+            echo "Unexpected Firebase components in OSS build" >&2; exit 1
+          fi
+      - name: Build and test official FCM Android
+        working-directory: android
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          VERSION_CODE: ${{ needs.version.outputs.android_code }}
+          FIREBASE_ANDROID_CONFIG: ${{ secrets.FIREBASE_ANDROID_CONFIG }}
+        run: |
+          set -euo pipefail
+          umask 077
+          config=$(mktemp "$RUNNER_TEMP/crossbat-firebase-config.XXXXXX")
+          trap 'rm -f "$config"' EXIT
+          [[ -n "$FIREBASE_ANDROID_CONFIG" ]] || { echo "Missing FIREBASE_ANDROID_CONFIG" >&2; exit 1; }
+          printf '%s' "$FIREBASE_ANDROID_CONFIG" > "$config"
+          unset FIREBASE_ANDROID_CONFIG
+          export CROSSBAT_FIREBASE_CONFIG="$config"
+          ./gradlew --no-daemon :app:clean :app:testDebugUnitTest :app:lintRelease :app:assembleRelease -Pcrossbat.fcm=true "-Pcrossbat.releaseVersion=$RELEASE_VERSION" "-Pcrossbat.releaseVersionCode=$VERSION_CODE"
+          ./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath -Pcrossbat.fcm=true > "$RUNNER_TEMP/crossbat-fcm-deps.txt"
+          grep -q 'com.google.firebase:firebase-messaging' "$RUNNER_TEMP/crossbat-fcm-deps.txt" || { echo "Missing Firebase Messaging" >&2; exit 1; }
+          if grep -q 'com.google.firebase:firebase-analytics' "$RUNNER_TEMP/crossbat-fcm-deps.txt"; then
+            echo "Unexpected Firebase Analytics" >&2; exit 1
+          fi
+          manifest=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump xmltree app/build/outputs/apk/release/app-release-unsigned.apk AndroidManifest.xml)
+          grep -q 'net.ogatomo.crossbat.CrossBatMessagingService' <<< "$manifest" || { echo "Missing FCM receiver" >&2; exit 1; }
       # KaraPlay と同じ Secrets 名を利用し、CrossBat の既存署名だけを受け付けます。
       - name: Sign and verify release APK
         shell: bash
@@ -143,46 +185,61 @@ jobs:
           retention-days: 10
 
   windows:
+    if: needs.version.outputs.windows == 'true'
     needs: version
     uses: ./.github/workflows/windows-build.yml
     with:
       version: ${{ needs.version.outputs.version }}
+      commit: ${{ needs.version.outputs.commit }}
 
   publish:
     needs: [version, android, windows]
+    if: ${{ always() && needs.version.result == 'success' && (needs.version.outputs.android == 'true' || needs.version.outputs.windows == 'true') && (needs.version.outputs.android != 'true' || needs.android.result == 'success') && (needs.version.outputs.windows != 'true' || needs.windows.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
+        if: needs.version.outputs.android == 'true'
         with:
           name: crossbat-android
           path: assets
       - uses: actions/download-artifact@v4
+        if: needs.version.outputs.windows == 'true'
         with:
           name: crossbat-windows-x64
           path: assets
       - name: Validate assets and generate checksums
         shell: bash
         working-directory: assets
+        env:
+          BUILD_ANDROID: ${{ needs.version.outputs.android }}
+          BUILD_WINDOWS: ${{ needs.version.outputs.windows }}
         run: |
+          set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
           from zipfile import ZipFile
-          names = {"CrossBat-Android.apk", "CrossBat-Windows-x64.msi", "CrossBat-Windows-x64.zip"}
+          import os
+          names = set()
+          if os.environ["BUILD_ANDROID"] == "true": names.add("CrossBat-Android.apk")
+          if os.environ["BUILD_WINDOWS"] == "true": names.update(("CrossBat-Windows-x64.msi", "CrossBat-Windows-x64.zip"))
+          assert names
           files = {p.name for p in Path(".").iterdir() if p.is_file()}
           assert files == names and all(p.is_file() for p in Path(".").iterdir()), files
           assert all(Path(n).stat().st_size > 0 for n in names)
-          with ZipFile("CrossBat-Android.apk") as z:
-              assert {"AndroidManifest.xml", "classes.dex"} <= set(z.namelist())
-              assert z.testzip() is None
-          with ZipFile("CrossBat-Windows-x64.zip") as z:
-              assert any(Path(n).name == "CrossBat.exe" for n in z.namelist())
-              assert z.testzip() is None
-          with open("CrossBat-Windows-x64.msi", "rb") as f:
-              assert f.read(8) == bytes.fromhex("D0CF11E0A1B11AE1")
+          if "CrossBat-Android.apk" in names:
+              with ZipFile("CrossBat-Android.apk") as z:
+                  assert {"AndroidManifest.xml", "classes.dex"} <= set(z.namelist())
+                  assert z.testzip() is None
+          if "CrossBat-Windows-x64.zip" in names:
+              with ZipFile("CrossBat-Windows-x64.zip") as z:
+                  assert any(Path(n).name == "CrossBat.exe" for n in z.namelist())
+                  assert z.testzip() is None
+              with open("CrossBat-Windows-x64.msi", "rb") as f:
+                  assert f.read(8) == bytes.fromhex("D0CF11E0A1B11AE1")
           PY
-          sha256sum CrossBat-Android.apk CrossBat-Windows-x64.msi CrossBat-Windows-x64.zip > SHA256SUMS
+          sha256sum CrossBat-* > SHA256SUMS
           sha256sum -c SHA256SUMS
       - name: Attach verified assets to the existing release
         shell: bash
@@ -190,16 +247,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          EXPECTED_COMMIT: ${{ needs.version.outputs.commit }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
           set -euo pipefail
+          gh release view "$RELEASE_TAG" --json tagName,isDraft,isPrerelease | python3 -c 'import json,sys,os; r=json.load(sys.stdin); assert r["tagName"]==os.environ["RELEASE_TAG"] and not r["isPrerelease"]; assert r["isDraft"] == (os.environ["EVENT_NAME"]=="workflow_dispatch"), "release changed state during build"'
+          [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ && "$EXPECTED_COMMIT" == "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" ]]
           existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
-          for asset in CrossBat-Android.apk CrossBat-Windows-x64.msi CrossBat-Windows-x64.zip SHA256SUMS; do
+          for asset in CrossBat-* SHA256SUMS; do
             if grep -Fxq "$asset" <<< "$existing"; then
               echo "既存アセットは上書きしません: $asset" >&2
               exit 1
             fi
           done
-          gh release upload "$RELEASE_TAG" CrossBat-Android.apk CrossBat-Windows-x64.msi CrossBat-Windows-x64.zip
+          gh release upload "$RELEASE_TAG" CrossBat-*
           gh release upload "$RELEASE_TAG" SHA256SUMS
 

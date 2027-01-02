@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 namespace CrossBat;
 
 internal sealed class ReportQueue {
-    sealed record State(string Device, HashSet<string> Fields, List<JsonObject> Rows);
+    internal sealed record State(string Device, HashSet<string> Fields, List<JsonObject> Rows);
     readonly string path;
     readonly byte[] entropy;
     State? state;
@@ -19,7 +19,7 @@ internal sealed class ReportQueue {
         if (!File.Exists(path)) return;
         var clear = ProtectedData.Unprotect(File.ReadAllBytes(path), entropy, DataProtectionScope.CurrentUser);
         try {
-            state = JsonSerializer.Deserialize<State>(clear) ?? throw new InvalidDataException();
+            state = JsonSerializer.Deserialize(clear, PersistedJson.Default.ReportQueueState) ?? throw new InvalidDataException();
         } finally { CryptographicOperations.ZeroMemory(clear); }
     }
 
@@ -28,7 +28,7 @@ internal sealed class ReportQueue {
 
     // Only ciphertext reaches the temporary file. Commit in-memory changes after replacement.
     void Commit(State next) {
-        var clear = JsonSerializer.SerializeToUtf8Bytes(next);
+        var clear = JsonSerializer.SerializeToUtf8Bytes(next, PersistedJson.Default.ReportQueueState);
         byte[] encrypted;
         try {
             encrypted = ProtectedData.Protect(clear, entropy, DataProtectionScope.CurrentUser);

@@ -87,11 +87,11 @@ internal object AutomationNotifications {
 
     // Optional subsystem: an offline network or old server must not break
     // measurements, login, account deletion, or other data synchronization.
-    fun poll(api:Api,stopped:()->Boolean={false})=synchronized(pollLock){
+    fun poll(api:Api,immediate:Boolean=false,stopped:()->Boolean={false})=synchronized(pollLock){
         try {
             val snapshot=api.notificationSnapshot(stopped)?:return@synchronized
             val now=SystemClock.elapsedRealtime()
-            if(snapshot.epoch==lastEpoch && now-lastAttempt in 0 until NotificationPolicy.MIN_REFRESH_MS)return@synchronized
+            if(!immediate && snapshot.epoch==lastEpoch && now-lastAttempt in 0 until NotificationPolicy.MIN_REFRESH_MS)return@synchronized
             lastEpoch=snapshot.epoch
             lastAttempt=now
             val after=snapshot.after?.toString()?:"now"
@@ -120,6 +120,7 @@ class AutomationNotificationWork(ctx:Context,params:WorkerParameters):Worker(ctx
         try {
             val api=Api.current(applicationContext)?:return Result.success()
             if(!api.prefs.getBoolean("sync",false))AutomationNotifications.poll(api){isStopped}
+            runCatching{FcmTransport.schedule(applicationContext)}
         } catch(_:Exception) {}
         return Result.success()
     }

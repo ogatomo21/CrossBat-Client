@@ -41,7 +41,7 @@ internal sealed class Api {
         }
         Host=parts[0]; Token=parts[1]; Paused=paused;return true;
     }
-    public async Task<JsonNode> Call(string path,object? data=null,string? key=null){
+    public async Task<JsonNode> Call(string path,JsonObject? data=null,string? key=null){
         using var req=new HttpRequestMessage(data==null?HttpMethod.Get:HttpMethod.Post,Host+"/api/v1/"+path);
         req.Headers.Add("X-CrossBat","1");
         if(Token!=null)req.Headers.Authorization=new("Bearer",Token);
@@ -49,7 +49,7 @@ internal sealed class Api {
             req.Headers.Add("X-CrossBat-Client","windows");
             if(key.Length>0)req.Headers.Add("X-CrossBat-Key",key);
         }
-        if(data!=null)req.Content=JsonContent.Create(data);
+        if(data!=null)req.Content=new StringContent(data.ToJsonString(), Encoding.UTF8, "application/json");
         using var res=await Http.SendAsync(req);
         res.EnsureSuccessStatusCode();
         return res.StatusCode==HttpStatusCode.NoContent?new JsonObject():JsonNode.Parse(await res.Content.ReadAsStringAsync())!;
@@ -64,11 +64,11 @@ internal sealed class Api {
         if(key!=null){
             var u=new Uri(Host);
             if(u.Scheme!="http"||u.GetLeftPart(UriPartial.Authority)!=Host||!IsLocal(u))throw new ArgumentException("LAN内のIPv4アドレスを指定してください。");
-            Token=(await Call("local",new {},key))["token"]!.GetValue<string>();
+            Token=(await Call("local",new JsonObject(),key))["token"]!.GetValue<string>();
         }else{
             if(Host!=Public)throw new ArgumentException("Googleログインは公開サーバーで利用できます。");
             var id=(await Call("config"))["desktopClientId"]?.GetValue<string>()??throw new ArgumentException("Googleログインが未設定です。");
-            var nonce=(await Call("auth/challenge",new {}))["nonce"]!.GetValue<string>();
+            var nonce=(await Call("auth/challenge",new JsonObject()))["nonce"]!.GetValue<string>();
             var verifier=B64(RandomNumberGenerator.GetBytes(32));
             var challenge=B64(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
             var state=B64(RandomNumberGenerator.GetBytes(24));
@@ -88,7 +88,7 @@ internal sealed class Api {
             if(query["state"]!=state||query["code"]==null)throw new ArgumentException("ログインを完了できませんでした。");
             await stream.WriteAsync("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\nReturn to CrossBat."u8.ToArray());
             socket.Close();listener.Stop();
-            Token=(await Call("auth/google",new {client="windows",code=query["code"],port,verifier}))["token"]!.GetValue<string>();
+            Token=(await Call("auth/google",new JsonObject{["client"]="windows",["code"]=query["code"],["port"]=port,["verifier"]=verifier}))["token"]!.GetValue<string>();
         }
         File.Delete(ReportQueue.FilePath(dataFolder));
         File.Delete(BatteryAlerts.FilePath(dataFolder));

@@ -121,7 +121,7 @@ internal sealed class Tray {
     public bool NotifyBattery(string message){
         if(!Active||string.IsNullOrWhiteSpace(message)||message.Length>255)return false;
         var data=icon; // NIM_MODIFY / NIF_INFO; respect Windows quiet time and notification settings.
-        data.flags=0x10;data.title="CrossBat バッテリー残量通知";data.info=message;data.infoFlags=0x81;
+        data.flags=0x10;data.title="CrossBat オートメーション";data.info=message;data.infoFlags=0x81;
         return Shell_NotifyIcon(1,ref data);
     }
     public void Remove(){if(removed)return;removed=true;Active=false;Shell_NotifyIcon(2,ref icon);RemoveWindowSubclass(icon.hwnd,callback,1);if(appIcon!=0){DestroyIcon(appIcon);appIcon=0;}}
@@ -137,8 +137,8 @@ internal sealed class Tray {
             return bars is >0 ? (int)Math.Ceiling(bars.Value*(wifi?3:4)/5.0) : null;
         }catch(Exception){return null;}
     }
-    public static object Sample(Power p,IReadOnlySet<string> fields){
-        var data=new Dictionary<string,object?>{{"eventId",Guid.NewGuid()},{"measuredAt",DateTime.UtcNow}};
+    public static System.Text.Json.Nodes.JsonObject Sample(Power p,IReadOnlySet<string> fields){
+        var data=new System.Text.Json.Nodes.JsonObject{{"eventId",System.Text.Json.Nodes.JsonValue.Create(Guid.NewGuid())},{"measuredAt",System.Text.Json.Nodes.JsonValue.Create(DateTime.UtcNow)}};
         if(fields.Contains("level"))data["level"]=p.level<=100?(int?)p.level:null;
         if(fields.Contains("plugged"))data["plugged"]=p.ac<=1?(bool?)(p.ac==1):null;
         if(fields.Contains("status"))data["status"]=p.flag!=255&&(p.flag&8)!=0?"charging":p.ac==0?"discharging":p.ac==1&&p.level==100?"full":p.ac==1&&p.flag!=255?"not_charging":"unknown";
